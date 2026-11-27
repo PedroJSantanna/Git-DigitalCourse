@@ -1,0 +1,159 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>O Cachecol Vermelho: som</title></head>
+<body>
+<script src="timeline.js"></script>
+<script>
+// Music bed, wind and effects (painting version), all synthesised. Cues come from timeline.js.
+function seeded(seed) { let s = seed; return () => { s = (s * 16807) % 2147483647; return s / 2147483647; }; }
+function noiseBuffer(ctx, seconds, seed = 1, ch = 1) {
+  const b = ctx.createBuffer(ch, Math.ceil(seconds * ctx.sampleRate), ctx.sampleRate);
+  for (let c = 0; c < ch; c++) { const d = b.getChannelData(c), r = seeded(seed + c * 7919); for (let i = 0; i < d.length; i++) d[i] = r() * 2 - 1; }
+  return b;
+}
+function impulse(ctx, seconds, decay, seed) {
+  const b = ctx.createBuffer(2, Math.ceil(seconds * ctx.sampleRate), ctx.sampleRate);
+  for (let c = 0; c < 2; c++) {
+    const d = b.getChannelData(c), r = seeded(seed + c);
+    for (let i = 0; i < d.length; i++) d[i] = (r() * 2 - 1) * Math.pow(1 - i / d.length, decay);
+  }
+  return b;
+}
+const N = (m) => 440 * Math.pow(2, (m - 69) / 12); // midi to Hz
+
+function env(ctx, g, t0, t1, peak, atk = 0.6, rel = 0.8) {
+  g.gain.setValueAtTime(0, t0);
+  g.gain.linearRampToValueAtTime(peak, t0 + atk);
+  g.gain.setValueAtTime(peak, Math.max(t0 + atk, t1 - rel));
+  g.gain.linearRampToValueAtTime(0, t1);
+}
+function pad(ctx, out, midi, t0, t1, vol, bright) {
+  const g = ctx.createGain(); env(ctx, g, t0, t1, vol, 0.9, 1.0);
+  const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 0.6;
+  lp.frequency.setValueAtTime(bright * 0.6, t0); lp.frequency.linearRampToValueAtTime(bright, t1);
+  lp.connect(g); g.connect(out);
+  for (const [type, det] of [['sawtooth', -8], ['sawtooth', 8], ['triangle', 0]]) {
+    const o = ctx.createOscillator(); o.type = type; o.frequency.value = N(midi); o.detune.value = det;
+    o.connect(lp); o.start(t0); o.stop(t1 + 0.05);
+  }
+}
+function bass(ctx, out, midi, t0, t1, vol) {
+  const g = ctx.createGain(); env(ctx, g, t0, t1, vol, 0.4, 0.6);
+  const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = N(midi);
+  o.connect(g); g.connect(out); o.start(t0); o.stop(t1 + 0.05);
+}
+function bell(ctx, out, midi, t, vol, dur = 2.5) {
+  const f = N(midi);
+  for (const [mul, a, d] of [[1, 1, dur], [2.76, 0.35, dur * 0.5], [5.4, 0.15, dur * 0.25], [2, 0.3, dur * 0.7]]) {
+    const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = f * mul;
+    const g = ctx.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol * a, t + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+    o.connect(g); g.connect(out); o.start(t); o.stop(t + d + 0.05);
+  }
+}
+function noiseHit(ctx, out, t, dur, type, f0, f1, q, vol, seed, atk = 0.3) {
+  const src = ctx.createBufferSource(); src.buffer = noiseBuffer(ctx, dur + 0.1, seed);
+  const bp = ctx.createBiquadFilter(); bp.type = type; bp.Q.value = q;
+  bp.frequency.setValueAtTime(f0, t); bp.frequency.exponentialRampToValueAtTime(f1, t + dur * 0.8);
+  const g = ctx.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + dur * atk);
+  g.gain.exponentialRampToValueAtTime(0.0008, t + dur);
+  src.connect(bp); bp.connect(g); g.connect(out); src.start(t); src.stop(t + dur + 0.05);
+}
+function softHit(ctx, out, t, vol) {
+  const o = ctx.createOscillator(); o.type = 'sine';
+  o.frequency.setValueAtTime(140, t); o.frequency.exponentialRampToValueAtTime(42, t + 0.6);
+  const g = ctx.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + 0.01); g.gain.exponentialRampToValueAtTime(0.001, t + 1.2);
+  o.connect(g); g.connect(out); o.start(t); o.stop(t + 1.3);
+  noiseHit(ctx, out, t, 0.12, 'highpass', 2000, 1500, 0.7, vol * 0.25, 77, 0.05);
+}
+function shimmer(ctx, out, t, dur, vol) {
+  [88, 91, 95, 98, 100, 103].forEach((m, i) => {
+    const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = N(m);
+    const trem = ctx.createOscillator(); trem.frequency.value = 9 + i * 1.7;
+    const tg = ctx.createGain(); tg.gain.value = 0.5;
+    const g = ctx.createGain(); g.gain.setValueAtTime(0, t + i * 0.06); g.gain.linearRampToValueAtTime(vol, t + i * 0.06 + 0.1);
+    g.gain.exponentialRampToValueAtTime(0.0005, t + dur);
+    trem.connect(tg); tg.connect(g.gain);
+    o.connect(g); g.connect(out); o.start(t); o.stop(t + dur + 0.05); trem.start(t); trem.stop(t + dur + 0.05);
+  });
+}
+function whaleCall(ctx, out, t, vol) {
+  const d = 2.6;
+  for (const [mul, a] of [[1, 1], [2, 0.35], [3.01, 0.12]]) {
+    const o = ctx.createOscillator(); o.type = 'sine';
+    o.frequency.setValueAtTime(190 * mul, t); o.frequency.exponentialRampToValueAtTime(320 * mul, t + 0.9);
+    o.frequency.exponentialRampToValueAtTime(240 * mul, t + 1.8); o.frequency.exponentialRampToValueAtTime(150 * mul, t + d);
+    const vib = ctx.createOscillator(); vib.frequency.value = 5.2; const vg = ctx.createGain(); vg.gain.value = 6 * mul;
+    vib.connect(vg); vg.connect(o.frequency);
+    const g = ctx.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol * a, t + 0.7);
+    g.gain.setValueAtTime(vol * a, t + d - 0.9); g.gain.linearRampToValueAtTime(0, t + d);
+    o.connect(g); g.connect(out); o.start(t); o.stop(t + d + 0.05); vib.start(t); vib.stop(t + d + 0.05);
+  }
+}
+
+window.renderAudio = async (sampleRate, seconds) => {
+  const ctx = new OfflineAudioContext(2, Math.ceil(sampleRate * seconds), sampleRate);
+  const master = ctx.createGain(); master.gain.value = 0.9;
+  const comp = ctx.createDynamicsCompressor(); comp.threshold.value = -14; comp.ratio.value = 3;
+  master.connect(comp); comp.connect(ctx.destination);
+  const rev = ctx.createConvolver(); rev.buffer = impulse(ctx, 3.5, 2.6, 5);
+  const revOut = ctx.createGain(); revOut.gain.value = 0.55; rev.connect(revOut); revOut.connect(master);
+  const fx = ctx.createGain(); fx.gain.value = 1; fx.connect(master); fx.connect(rev);
+  // bed: fades in over 0.3 s, out over the last 1 s
+  const bed = ctx.createGain(); bed.connect(master); bed.connect(rev);
+  bed.gain.setValueAtTime(0, 0); bed.gain.linearRampToValueAtTime(0.25, 0.3);
+  bed.gain.setValueAtTime(0.25, seconds - 1); bed.gain.linearRampToValueAtTime(0, seconds);
+
+  // chords on the shot starts: Dm, Bb, Gm-A, D(add9), Bm-G, G-A, D, Dmaj9
+  const CH = [
+    [0.0, 4.5, [50, 57, 62, 65, 69], 38, 700],
+    [4.5, 8.5, [46, 53, 58, 62, 65], 34, 900],
+    [8.5, 12.5, [41, 48, 53, 57, 60, 65], 41, 1000],
+    [12.5, 16.0, [48, 55, 60, 64, 67], 36, 1100],
+    [16.0, 20.0, [50, 57, 62, 65, 69], 38, 1200],
+    [20.0, 22.0, [46, 53, 58, 62, 65], 34, 1400],
+    [22.0, 24.0, [45, 52, 57, 61, 64, 69], 33, 1800],
+    [24.0, 30.0, [50, 57, 62, 66, 69, 74, 76], 38, 2600],
+  ];
+  for (const [a, b, notes, root, br] of CH) {
+    for (const m of notes) pad(ctx, bed, m, a, b + 0.6, 0.05, br);
+    bass(ctx, bed, root, a, b + 0.3, 0.32);
+  }
+  // bell melody once the whale appears, then a gentle closing motif
+  const MEL = [[4.6, 69], [5.8, 72], [7.0, 74], [8.6, 72], [9.8, 69], [11.2, 67], [12.6, 67], [13.8, 69], [15.0, 72],
+    [16.2, 74], [17.4, 77], [18.6, 76], [19.8, 74], [21.0, 74], [22.2, 76], [23.4, 78],
+    [24.1, 81], [24.9, 78], [25.7, 81], [26.5, 85], [27.3, 83], [28.1, 86], [28.8, 81]];
+  for (const [t, m] of MEL) bell(ctx, bed, m, t, 0.13, 2.8);
+
+  // wind: band-passed noise that breathes, strong in the storm, soft at the end
+  const wsrc = ctx.createBufferSource(); wsrc.buffer = noiseBuffer(ctx, seconds, 11, 2);
+  const wbp = ctx.createBiquadFilter(); wbp.type = 'bandpass'; wbp.Q.value = 0.8;
+  const wg = ctx.createGain();
+  for (let i = 0; i <= seconds * 4; i++) {
+    const t = i / 4, storm = (t < 22 ? 0.8 : t < 25 ? 0.45 : 0.15) + 0.6 * Math.exp(-((t - 10.9) ** 2) * 1.5);
+    wbp.frequency.setValueAtTime(380 + 260 * Math.sin(t * 0.9) + 180 * Math.sin(t * 2.3 + 1), t);
+    wg.gain.setValueAtTime(storm * (0.22 + 0.12 * Math.sin(t * 1.3) ** 2), t);
+  }
+  wg.gain.setValueAtTime(0, 0); wg.gain.linearRampToValueAtTime(0.25, 0.3);
+  wg.gain.setValueAtTime(0.1, seconds - 1); wg.gain.linearRampToValueAtTime(0, seconds);
+  wsrc.connect(wbp); wbp.connect(wg); wg.connect(master); wsrc.start(0);
+
+  let seed = 100;
+  for (const c of CUES) {
+    seed += 13;
+    if (c.kind === 'gust') noiseHit(ctx, fx, c.t - 0.3, 1.4, 'bandpass', 250, 2200, 1.0, 0.7, seed, 0.45);
+    if (c.kind === 'whoosh') noiseHit(ctx, fx, c.t - 0.2, 0.9, 'bandpass', 300, 3000, 1.3, 0.45, seed, 0.5);
+    if (c.kind === 'whip') noiseHit(ctx, fx, c.t - 0.25, 0.55, 'bandpass', 600, 5000, 1.6, 0.6, seed, 0.6);
+    if (c.kind === 'pass') { noiseHit(ctx, fx, c.t - 0.3, 1.3, 'lowpass', 200, 1400, 0.8, 0.8, seed, 0.4); softHit(ctx, fx, c.t + 0.3, 0.35); }
+    if (c.kind === 'hit') softHit(ctx, fx, c.t, 0.6);
+    if (c.kind === 'rumble') noiseHit(ctx, fx, c.t, 2.6, 'lowpass', 90, 60, 0.7, 0.9, seed, 0.3);
+    if (c.kind === 'whale') whaleCall(ctx, fx, c.t, 0.16);
+    if (c.kind === 'shimmer') shimmer(ctx, fx, c.t, 2.2, 0.05);
+    if (c.kind === 'glow') shimmer(ctx, fx, c.t, 3.0, 0.02);
+    if (c.kind === 'chime') { bell(ctx, fx, 86, c.t, 0.15, 3.5); bell(ctx, fx, 90, c.t + 0.08, 0.1, 3.5); bell(ctx, fx, 93, c.t + 0.16, 0.08, 3.5); }
+  }
+  return ctx.startRendering();
+};
+</script>
+</body>
+</html>

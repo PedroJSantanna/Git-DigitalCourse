@@ -1,0 +1,209 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>O Cachecol Vermelho (pintura)</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script src="timeline.js"></script>
+<script src="lib.js"></script>
+<script>
+// The user's painting, cut into layers (layers/*.png, 2x resolution), brought to life:
+// camera with parallax, scarf / hair / fur moving in the wind, painted snow, light, a title.
+const EXT_W = 1080, EXT_H = 2002, TOP = 520, S = 2; // layer images are 2x the design units
+const IMG = {};
+function load(name, src) { return new Promise((res, rej) => { const i = new Image(); i.onload = () => { IMG[name] = i; res(); }; i.onerror = rej; i.src = src; }); }
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+function resize() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+
+// smooth camera: Catmull-Rom through the keys (x, y, log width)
+function cam(t) {
+  const K = KEYS; let i = 0;
+  while (i < K.length - 2 && t > K[i + 1].t) i++;
+  const a = K[Math.max(0, i - 1)], b = K[i], c = K[i + 1], d = K[Math.min(K.length - 1, i + 2)];
+  const u = clamp((t - b.t) / (c.t - b.t));
+  const v = u * u * (3 - 2 * u) * 0.35 + u * 0.65; // a little ease without stopping
+  const f = (k) => cr(a[k], b[k], c[k], d[k], v);
+  const lw = cr(Math.log(a.vw), Math.log(b.vw), Math.log(c.vw), Math.log(d.vw), v);
+  const vw = Math.exp(lw), vh = vw * 1920 / 1080;
+  // breathe: a slow handheld drift so the frame is never still
+  let x = f('x') + 4 * Math.sin(t * 0.7), y = f('y') + 3 * Math.sin(t * 0.53 + 1);
+  x = clamp(x, vw / 2, EXT_W - vw / 2); y = clamp(y, vh / 2, EXT_H - vh / 2);
+  return { x, y, vw, z: 1080 / vw };
+}
+
+// precomputed textures
+let GRAIN, SPAT;
+function buildTextures() {
+  GRAIN = mkCanvas(540, 960); const g = GRAIN.getContext('2d'); const id = g.createImageData(540, 960); const R = rng(9);
+  for (let i = 0; i < id.data.length; i += 4) { const v = R() * 255; id.data[i] = v; id.data[i + 1] = v; id.data[i + 2] = v; id.data[i + 3] = 255; }
+  g.putImageData(id, 0, 0);
+  SPAT = mkCanvas(1400, 2400); const s = SPAT.getContext('2d'), R2 = rng(12);
+  for (let i = 0; i < 2600; i++) { // salt spatter flecks, like the spray in the painting
+    const x = R2() * 1400, y = R2() * 2400, r = Math.pow(R2(), 3) * 6 + 0.5;
+    s.fillStyle = rgba(R2() < 0.85 ? '#efe4cf' : '#c8ced0', 0.15 + R2() * 0.45);
+    s.beginPath(); s.ellipse(x, y, r, r * (0.4 + R2() * 0.7), R2() * 3, 0, TAU); s.fill();
+  }
+}
+
+// draw a layer in world units (ext coords)
+function layer(img, dx = 0, dy = 0) { ctx.drawImage(img, dx, dy, EXT_W, EXT_H); }
+
+function drawScarf(t, gust) {
+  // vertical strips: the free end of the scarf ripples, the knot at the neck stays put
+  const x0 = 10, x1 = 330, y0 = TOP + 250, y1 = TOP + 560, sw = 3;
+  for (let x = x0; x < x1; x += sw) {
+    const k = Math.pow(clamp((322 - x) / 300), 1.3);
+    const amp = (13 + 10 * gust) * k;
+    const dy = amp * Math.sin(t * (6.2 + 2 * gust) + x * 0.038) + amp * 0.45 * Math.sin(t * 3.1 + x * 0.017 + 1);
+    const dx = 5 * k * Math.sin(t * 4.3 + x * 0.02);
+    ctx.drawImage(IMG.scarf, x * S, y0 * S, (sw + 0.6) * S, (y1 - y0) * S, x + dx, y0 + dy, sw + 0.6, y1 - y0);
+  }
+}
+function drawBoy(t, gust) {
+  const feet = TOP + 1090, br = 1 + 0.002 * Math.sin(t * 2.1);
+  ctx.save(); ctx.translate(0, feet); ctx.scale(1, br); ctx.translate(0, -feet);
+  const hy = TOP + 160; // hair band above this line sways in horizontal strips
+  ctx.drawImage(IMG.boy, 0, hy * S, EXT_W * S, (EXT_H - hy) * S, 0, hy, EXT_W, EXT_H - hy);
+  const sh = 3;
+  for (let y = TOP + 20; y < hy; y += sh) {
+    const k = Math.pow(clamp((hy - y) / 130), 1.2);
+    const dx = -(4 + 4 * gust) * k * (0.6 + 0.4 * Math.sin(t * 5.5 + y * 0.07)) + 1.5 * k * Math.sin(t * 9 + y * 0.2);
+    ctx.drawImage(IMG.boy, 200 * S, y * S, 360 * S, (sh + 0.6) * S, 200 + dx, y, 360, sh + 0.6);
+  }
+  drawScarf(t, gust);
+  ctx.restore();
+}
+function drawDog(t, gust) {
+  const base = TOP + 1060, br = 1 + 0.003 * Math.sin(t * 2.9 + 1);
+  ctx.save(); ctx.translate(730, base); ctx.scale(1 / Math.sqrt(br), br); ctx.translate(-730, -base);
+  const y0 = TOP + 415, y1 = TOP + 1070, sh = 3;
+  for (let y = y0; y < y1; y += sh) { // fur shivers in the wind, more at the chest and neck
+    const k = 0.4 + 0.6 * Math.exp(-(((y - TOP) - 640) ** 2) / 30000);
+    const dx = -(1.2 + 1.5 * gust) * k * (0.5 + 0.5 * Math.sin(t * 6 + y * 0.09));
+    ctx.drawImage(IMG.dog, 540 * S, y * S, 380 * S, (sh + 0.6) * S, 540 + dx, y, 380, sh + 0.6);
+  }
+  ctx.restore();
+}
+
+// painterly snow in screen space (closed form)
+function snow(t, c, amt, warm) {
+  const R = rng(31);
+  ctx.save();
+  const px = c.x * c.z, py = c.y * c.z; // parallax from camera position
+  for (let layerI = 0; layerI < 3; layerI++) {
+    const n = [260, 120, 26][layerI], depth = [0.25, 0.6, 1.4][layerI];
+    for (let i = 0; i < n; i++) {
+      const x0 = R() * 1400, y0 = R() * 2400, vx = -(110 + R() * 160) * (1 + layerI), vy = (40 + R() * 60) * (1 + layerI * 0.7), p = R() * TAU, s = [1.2, 2.6, 16][layerI] * (0.5 + R());
+      const x = wrap(x0 + vx * t - px * depth * 0.4 + 20 * Math.sin(t * 1.3 + p), 1400) - 160;
+      const y = wrap(y0 + vy * t - py * depth * 0.4, 2400) - 240;
+      const col = warm > 0.5 ? '#ffe7b8' : '#efe6d4';
+      if (layerI < 2) {
+        ctx.fillStyle = rgba(col, amt * (0.35 + 0.45 * h1(i + layerI * 999)));
+        ctx.beginPath(); ctx.ellipse(x, y, s, s * (0.5 + 0.5 * h1(i + 5)), p, 0, TAU); ctx.fill();
+        if (layerI === 1) { ctx.strokeStyle = rgba(col, amt * 0.25); ctx.lineWidth = s * 0.7; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - vx * 0.04, y - vy * 0.04); ctx.stroke(); }
+      } else softDot(ctx, x, y, s, col, amt * 0.35);
+    }
+  }
+  ctx.restore();
+}
+// spray kicked off the snow at their feet (world units)
+function spray(t, amt) {
+  const R = rng(41);
+  for (let i = 0; i < 220; i++) {
+    const x0 = R() * 1080, P = 1 + R() * 1.4, ph = R(), up = 30 + R() * 160, sx = 120 + R() * 280, s = 1.5 + R() * 4.5;
+    const age = fract(t / P + ph);
+    const gy = TOP + 1075 + 25 * Math.abs((x0 - 540) / 540);
+    ctx.fillStyle = rgba('#f3e9d6', amt * (1 - age) * (0.4 + 0.6 * h1(i)));
+    ctx.beginPath(); ctx.ellipse(x0 - age * sx, gy - up * Math.sin(age * Math.PI), s, s * 0.6, 0.3, 0, TAU); ctx.fill();
+  }
+}
+
+function title(t) {
+  const T = 'O Cachecol Vermelho';
+  ctx.save(); ctx.font = 'italic 600 84px Georgia, "Times New Roman", serif';
+  let x = 540 - ctx.measureText(T).width / 2;
+  for (let i = 0; i < T.length; i++) {
+    const a = easeOut(clamp((t - 26.6 - i * 0.05) / 0.7)), cw = ctx.measureText(T[i]).width;
+    if (a > 0) {
+      const y = 380 + 40 * (1 - backOut(a)) + 3 * Math.sin(t * 1.4 + i * 0.5);
+      ctx.globalAlpha = a;
+      ctx.fillStyle = 'rgba(30,22,16,0.45)'; ctx.fillText(T[i], x + 3, y + 4);
+      ctx.fillStyle = '#fbf0dc'; ctx.fillText(T[i], x, y);
+    }
+    x += cw;
+  }
+  const lw = easeOut(clamp((t - 27.4) / 0.9));
+  ctx.globalAlpha = 1; ctx.strokeStyle = '#b8453a'; ctx.lineWidth = 5; ctx.lineCap = 'round'; ctx.beginPath();
+  for (let i = 0; i <= 40 * lw; i++) { const q = i / 40, px = 280 + 520 * q, py = 425 + 6 * Math.sin(q * 9 + t * 4); i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); }
+  ctx.stroke(); ctx.restore();
+}
+
+function draw(f) {
+  const t = f / FILM.fps, k = canvas.width / FILM.width;
+  ctx.setTransform(k, 0, 0, k, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  const c = cam(t);
+  const gust = Math.exp(-((t - 10.9) ** 2) * 1.5) + 0.35 * Math.exp(-((t - 21.8) ** 2) * 2);
+  const warm = sstep(21.5, 26, t);
+  ctx.fillStyle = '#2e3439'; ctx.fillRect(0, 0, 1080, 1920);
+  ctx.save();
+  ctx.translate(540, 960); ctx.scale(c.z, c.z); ctx.translate(-c.x, -c.y);
+  // background sits a little deeper: parallax
+  layer(IMG.bg, (c.x - 540) * 0.012, (c.y - 1000) * 0.01);
+  // light breaking through behind them (grows at the end)
+  ctx.save(); ctx.globalCompositeOperation = 'screen';
+  softDot(ctx, 820, TOP - 120, 700, '#ffd89a', 0.12 + 0.45 * warm + 0.05 * Math.sin(t * 1.7));
+  ctx.restore();
+  spray(t - 0.7, 0.5);
+  drawDog(t, gust);
+  drawBoy(t, gust);
+  spray(t, 0.9);
+  ctx.restore();
+  // light beams from the upper left (screen space, slow)
+  ctx.save(); ctx.globalCompositeOperation = 'screen';
+  for (let i = 0; i < 5; i++) {
+    const a = 0.05 + 0.04 * Math.sin(t * 0.6 + i * 1.7) + 0.08 * warm;
+    const cx = -150 + i * 270 + 50 * Math.sin(t * 0.25 + i) - (c.x - 540) * 0.3, w = 80 + 70 * h1(i + 3);
+    ctx.save(); ctx.translate(cx, -200); ctx.rotate(-0.45);
+    const lg = ctx.createLinearGradient(-w, 0, w, 0);
+    lg.addColorStop(0, 'rgba(255,236,200,0)'); lg.addColorStop(0.5, `rgba(255,232,190,${a})`); lg.addColorStop(1, 'rgba(255,236,200,0)');
+    ctx.fillStyle = lg; ctx.fillRect(-w, 0, 2 * w, 2800); ctx.restore();
+  }
+  ctx.restore();
+  snow(t, c, 1 - 0.45 * warm, warm);
+  // drifting salt spatter
+  ctx.save(); ctx.globalAlpha = 0.28; ctx.drawImage(SPAT, -150 - 8 * t - (c.x - 540) * 0.5, -240 + 5 * t - (c.y - 1000) * 0.3); ctx.restore();
+  // grade: warm light arrives at the end; vignette; living grain
+  ctx.save();
+  ctx.globalCompositeOperation = 'soft-light'; ctx.fillStyle = rgba('#e8a860', 0.12 + 0.35 * warm); ctx.fillRect(0, 0, 1080, 1920);
+  ctx.globalCompositeOperation = 'overlay'; ctx.globalAlpha = 0.06;
+  const R = rng(f + 1); ctx.drawImage(GRAIN, -R() * 200, -R() * 200, 1400, 2400);
+  ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+  const v = ctx.createRadialGradient(540, 900, 420, 540, 960, 1250);
+  v.addColorStop(0, 'rgba(18,16,14,0)'); v.addColorStop(1, 'rgba(18,16,14,0.55)');
+  ctx.fillStyle = v; ctx.fillRect(0, 0, 1080, 1920);
+  ctx.restore();
+  title(t);
+  const fade = sstep(29.3, 30, t) + (1 - sstep(0, 0.35, t));
+  if (fade > 0) { ctx.fillStyle = `rgba(0,0,0,${clamp(fade)})`; ctx.fillRect(0, 0, 1080, 1920); }
+}
+
+window.FILM = FILM;
+window.seek = (f) => { draw(f); };
+window.ready = Promise.all([load('bg', 'layers/bg.jpg'), load('boy', 'layers/boy.png'), load('scarf', 'layers/scarf.png'), load('dog', 'layers/dog.png')])
+  .then(() => { buildTextures(); resize(); draw(0); });
+resize();
+window.addEventListener('resize', () => { resize(); if (IMG.bg) draw(0); });
+if (!location.search.includes('render=1')) {
+  window.ready.then(() => { let f = 0; const loop = () => { draw(f); f = (f + 1) % FILM.frames; requestAnimationFrame(loop); }; requestAnimationFrame(loop); });
+}
+</script>
+</body>
+</html>
