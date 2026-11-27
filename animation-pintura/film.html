@@ -25,6 +25,7 @@ function resize() { canvas.width = window.innerWidth; canvas.height = window.inn
 
 // smooth camera: Catmull-Rom through the keys (x, y, log width)
 function cam(t) {
+  if (location.search.includes('cam=fixed')) return { x: 540, y: 1000, vw: 1080, z: 1 };
   const K = KEYS; let i = 0;
   while (i < K.length - 2 && t > K[i + 1].t) i++;
   const a = K[Math.max(0, i - 1)], b = K[i], c = K[i + 1], d = K[Math.min(K.length - 1, i + 2)];
@@ -161,10 +162,10 @@ function draw(f) {
   ctx.save(); ctx.globalCompositeOperation = 'screen';
   softDot(ctx, 820, TOP - 120, 700, '#ffd89a', 0.12 + 0.45 * warm + 0.05 * Math.sin(t * 1.7));
   ctx.restore();
-  spray(t - 0.7, 0.5);
+  if (!location.search.includes('fx=off')) spray(t - 0.7, 0.5);
   drawDog(t, gust);
   drawBoy(t, gust);
-  spray(t, 0.9);
+  if (!location.search.includes('fx=off')) spray(t, 0.9);
   ctx.restore();
   // light beams from the upper left (screen space, slow)
   ctx.save(); ctx.globalCompositeOperation = 'screen';
@@ -177,13 +178,15 @@ function draw(f) {
     ctx.fillStyle = lg; ctx.fillRect(-w, 0, 2 * w, 2800); ctx.restore();
   }
   ctx.restore();
-  snow(t, c, 1 - 0.45 * warm, warm);
+  const FX = !location.search.includes('fx=off');
+  if (FX) snow(t, c, 1 - 0.45 * warm, warm);
   // drifting salt spatter
-  ctx.save(); ctx.globalAlpha = 0.28; ctx.drawImage(SPAT, -150 - 8 * t - (c.x - 540) * 0.5, -240 + 5 * t - (c.y - 1000) * 0.3); ctx.restore();
+  if (FX) { ctx.save(); ctx.globalAlpha = 0.28; } else ctx.save();
+  if (FX) ctx.drawImage(SPAT, -150 - 8 * t - (c.x - 540) * 0.5, -240 + 5 * t - (c.y - 1000) * 0.3); ctx.restore();
   // grade: warm light arrives at the end; vignette; living grain
   ctx.save();
   ctx.globalCompositeOperation = 'soft-light'; ctx.fillStyle = rgba('#e8a860', 0.12 + 0.35 * warm); ctx.fillRect(0, 0, 1080, 1920);
-  ctx.globalCompositeOperation = 'overlay'; ctx.globalAlpha = 0.06;
+  ctx.globalCompositeOperation = 'overlay'; ctx.globalAlpha = FX ? 0.06 : 0;
   const R = rng(f + 1); ctx.drawImage(GRAIN, -R() * 200, -R() * 200, 1400, 2400);
   ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
   const v = ctx.createRadialGradient(540, 900, 420, 540, 960, 1250);

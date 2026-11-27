@@ -77,7 +77,7 @@ ext.alpha_composite(strokes(-100, TOP + 60, top_px[r.integers(len(top_px), size=
 ext.alpha_composite(strokes(TOP + H - 40, TOP + H + BOT + 50, bot_px[r.integers(len(bot_px), size=40)], 600, -0.2))
 # salt spatter like the painting
 sp = Image.new('RGBA', ext.size, (0, 0, 0, 0)); d = IDr.Draw(sp)
-for i in range(1500):
+for i in range(0):
     x = r.uniform(0, W); y = r.choice([r.uniform(0, TOP), r.uniform(TOP + H, TOP + H + BOT)]); s_ = r.uniform(0.6, 3.5) ** 1.4
     d.ellipse([x, y, x + s_, y + s_ * r.uniform(0.5, 1.2)], fill=(238, 228, 210, int(r.uniform(30, 120))))
 ext.alpha_composite(sp)

@@ -1,2 +1,7 @@
 animation-cachecol-vermelho/out/
 animation-pintura/out/
+animation-v3/out/
+auditoria/frames/
+auditoria/*.mp4
+auditoria/node_modules
+animation-skill-v2/scripts/node_modules

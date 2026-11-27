@@ -1,0 +1,304 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Cachecol: teste do rig</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script src="timeline.js"></script>
+<script src="lib.js"></script>
+<script src="assets.js"></script>
+<script>
+// "Living painting" rig: the painting is one texture on a dense mesh. Soft weight maps drive
+// independent deformers (scarf wave, hair, head and ear rotations, bag pendulum, breathing, fur,
+// blinks). Motion comes from damped springs and value noise, not looping sines.
+const PW = 1080, PH = 2002, TOP = 520, STEP = 6;
+const Q = location.search;
+const DEBUG_FIXED = Q.includes('cam=fixed'), FX = !Q.includes('fx=off'), RIG = !Q.includes('rig=off');
+
+// ---------- motion controllers (closed form, deterministic) ----------
+const spring = (tau, w, z) => { if (tau <= 0) return 0; const wd = w * Math.sqrt(1 - z * z); return 1 - Math.exp(-z * w * tau) * (Math.cos(wd * tau) + (z / Math.sqrt(1 - z * z)) * Math.sin(wd * tau)); };
+const impulse = (tau, w, z) => (tau <= 0 ? 0 : Math.exp(-z * w * tau) * Math.sin(w * Math.sqrt(1 - z * z) * tau));
+const turb = (t, seed) => (noise1(t * 1.3 + seed) - 0.5) + 0.5 * (noise1(t * 3.1 + seed * 2) - 0.5) + 0.25 * (noise1(t * 7.3 + seed * 3) - 0.5);
+function gust(t) { // wind strength 0..~1.2: breeze, gust front with overshoot, slow decay to a lighter breeze
+  const tau = t - BEATS.gust;
+  const front = tau > 0 ? (1 - Math.exp(-tau / 0.35)) * Math.exp(-Math.max(0, tau - 0.6) / 2.4) : 0;
+  return 0.22 + 0.95 * front + 0.12 * turb(t, 3);
+}
+function blink(t, t0) { const d = t - t0; if (d < 0 || d > 0.3) return 0; return d < 0.08 ? d / 0.08 : d < 0.13 ? 1 : 1 - (d - 0.13) / 0.17; }
+// integrals (phase of the scarf wave, distance travelled by snow) precomputed per sub-frame
+const N_SUB = 8, PHASE = [], WINDX = [];
+(function () {
+  let ph = 0, wx = 0; const dt = 1 / (FILM.fps * N_SUB);
+  for (let i = 0; i <= FILM.frames * N_SUB + N_SUB; i++) {
+    const t = i * dt, g = gust(t);
+    PHASE.push(ph); WINDX.push(wx);
+    ph += (5.2 + 5.0 * g) * dt; wx += (120 + 520 * g) * dt;
+  }
+})();
+const at = (arr, t) => { const x = clamp(t * FILM.fps * N_SUB, 0, arr.length - 2), i = Math.floor(x); return lerp(arr[i], arr[i + 1], x - i); };
+
+function controls(t) {
+  const g = gust(t);
+  return {
+    g, phase: at(PHASE, t), windx: at(WINDX, t),
+    scarfAmp: 7 + 19 * g,
+    hairAmp: 2.5 + 9 * g,
+    // boy: tiny idle sway, then lifts his face into the wind (spring with overshoot)
+    boyHead: -0.065 * spring(t - BEATS.boyLift, 5, 0.42) + 0.012 * turb(t * 0.6, 11),
+    // dog: cocks its head when it hears the gust, then looks up into it
+    dogHead: 0.12 * impulse(t - BEATS.dogHears, 3.2, 0.32) - 0.06 * spring(t - BEATS.dogLooksUp, 4, 0.5) + 0.01 * turb(t * 0.7, 21),
+    ears: 0.22 * impulse(t - BEATS.dogHears, 14, 0.25) + 0.12 * g * turb(t * 4, 5) - 0.08 * spring(t - BEATS.gust, 6, 0.4),
+    bag: 0.035 * impulse(t - BEATS.gust - 0.1, 5, 0.18) + 0.01 * turb(t, 7),
+    breathBoy: 0.0022 * Math.sin(t * TAU / 3.4 + 0.5 * turb(t * 0.3, 9)),
+    breathDog: 0.0035 * Math.sin(t * TAU / 1.3),
+    blinkBoy: Math.max(blink(t, BEATS.boyBlink), blink(t, 7.2)) ,
+    blinkDog: Math.max(blink(t, 0.9), blink(t, BEATS.dogBlink)),
+    light: sstep(BEATS.light, BEATS.light + 1.6, t) * (1 - 0.35 * sstep(6.5, 8, t)),
+  };
+}
+function camera(t) {
+  if (DEBUG_FIXED) return { x: 540, y: 1000, vw: 1080 };
+  const u = ease(clamp(t / 8));
+  return { x: lerp(560, 575, u) + 6 * turb(t * 0.4, 31), y: lerp(1040, 960, u) + 5 * turb(t * 0.4, 41), vw: Math.exp(lerp(Math.log(940), Math.log(800), u)) };
+}
+
+// ---------- WebGL rig ----------
+const VS = `#version 300 es
+precision highp float;
+in vec2 aPos;
+uniform sampler2D w1, w2, w3, w4;
+uniform vec2 camC; uniform float camZ; uniform vec2 par; uniform float t;
+uniform vec4 U1; // scarfAmp, phase, hairAmp, gust
+uniform vec4 U2; // boyHead, dogHead, ears, bag
+uniform vec4 U3; // breathBoy, breathDog, rig on/off, unused
+out vec2 vUV; out float vFig; out float vDepth; out float vEye; out vec2 vScr;
+float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f);
+  return mix(mix(h(i), h(i+vec2(1,0)), f.x), mix(h(i+vec2(0,1)), h(i+vec2(1,1)), f.x), f.y); }
+vec2 rot(vec2 p, vec2 c, float a){ vec2 d = p - c; float s = sin(a), k = cos(a); return c + vec2(k*d.x - s*d.y, s*d.x + k*d.y); }
+void main(){
+  vec2 uv = aPos / vec2(${PW}., ${PH}.);
+  vec3 a = texture(w1, uv).rgb, b = texture(w2, uv).rgb, c = texture(w3, uv).rgb, d = texture(w4, uv).rgb;
+  vec2 p = aPos; float R = U3.z;
+  // breathing: scale about the feet / the dog's paws
+  p.y += R * c.r * (1. - a.b) * (aPos.y - ${TOP + 1090}.) * U3.x;
+  p.y += R * c.g * (aPos.y - ${TOP + 1060}.) * U3.y;
+  // dog fur shivers in the wind (not on the head)
+  float fur = c.g * (1. - b.r);
+  p.x += R * fur * (n2(vec2(aPos.y * 0.06 - t * 5., aPos.x * 0.03)) - 0.5) * (1.5 + 3. * U1.w);
+  // bag swings on its strap
+  p = mix(p, rot(p, vec2(300., ${TOP + 548}.), R * U2.w), b.b);
+  // boy's head turns about the neck; dog's head about its neck; ears about their roots
+  p = mix(p, rot(p, vec2(420., ${TOP + 270}.), R * U2.x), a.b);
+  vec2 dp = vec2(775., ${TOP + 605}.);
+  p = mix(p, rot(p, dp, R * U2.y), b.r);
+  vec2 ep = aPos.x < 790. ? vec2(738., ${TOP + 458}.) : vec2(842., ${TOP + 452}.);
+  ep = rot(ep, dp, R * U2.y);
+  p = mix(p, rot(p, ep, R * U2.z * (aPos.x < 790. ? 1. : -0.7)), b.g);
+  // hair streams with the wind (left and a little up), with turbulence
+  float hn = n2(aPos * 0.045 + vec2(t * 3.2, t * 0.7));
+  p += R * a.g * U1.z * vec2(-1., -0.3) * (0.55 + 0.9 * hn);
+  p += R * a.g * vec2(0., (n2(aPos * 0.08 - vec2(t * 5., 0.)) - 0.5) * U1.z * 0.6);
+  // scarf: a travelling wave that grows toward the free end, lifted by the gust, with turbulence
+  float s = clamp((318. - aPos.x) / 296., 0., 1.), k = pow(s, 1.25);
+  float wave = U1.x * k * sin(U1.y * 6.2832 * 0.5 - aPos.x * 0.034)
+             + 0.45 * U1.x * k * sin(U1.y * 6.2832 * 0.27 - aPos.x * 0.016 + 1.3)
+             + U1.x * 0.9 * k * (n2(vec2(aPos.x * 0.014 - t * 2.6, aPos.y * 0.01)) - 0.5);
+  p.y += R * a.r * (wave - 16. * k * max(U1.w - 0.25, 0.));
+  p.x += R * a.r * k * (n2(vec2(aPos.y * 0.02, t * 2.)) - 0.5) * 10. * U1.w;
+  // depth parallax
+  p += d.r * par;
+  vec2 q = (p - camC) * camZ / vec2(540., 960.);
+  gl_Position = vec4(q.x, -q.y, 0., 1.);
+  vUV = uv; vFig = c.b; vDepth = d.r; vEye = d.g; vScr = q;
+}`;
+const FS = `#version 300 es
+precision highp float;
+in vec2 vUV; in float vFig; in float vDepth; in float vEye; in vec2 vScr;
+uniform sampler2D plate; uniform int mode; uniform vec4 L; // light amount, sweep pos, blinkBoy, blinkDog
+out vec4 o;
+void main(){
+  if (mode == 1) { o = vec4(1., 1., 1., smoothstep(0.15, 0.85, vFig)); return; }
+  // blink: inside the eye masks, sample the lid skin from just above (the lid slides down)
+  float bl = vUV.x > 0.6 ? L.w : L.z;
+  vec2 uv = vUV - vec2(0., vEye * bl * (vUV.x > 0.6 ? 11. : 15.) / ${PH}.);
+  vec3 col = texture(plate, uv).rgb;
+  float lid = vEye * bl; col = mix(col, col * vec3(0.72, 0.62, 0.58), smoothstep(0.35, 0.9, lid) * 0.35);
+  // warm light sweeping diagonally; figures catch a little more (rim-ish)
+  float band = exp(-pow((dot(vScr, normalize(vec2(1., -0.6))) - L.y) / 0.8, 2.));
+  vec3 warmL = vec3(1.0, 0.82, 0.55) * L.x * band * (0.10 + 0.12 * vFig);
+  col = 1. - (1. - col) * (1. - warmL);
+  col *= mix(vec3(1.), vec3(1.04, 1.01, 0.96), L.x * 0.6);
+  o = vec4(col, 1.);
+}`;
+
+const canvas = document.getElementById('c'), ctx = canvas.getContext('2d');
+const glc = document.createElement('canvas');
+const gl = glc.getContext('webgl2', { preserveDrawingBuffer: true, antialias: true, premultipliedAlpha: false });
+let prog, U = {}, nIdx, maskC;
+function sh(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
+function tex(img, unit, mip) {
+  const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, img);
+  if (mip) { gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); }
+  else gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+}
+function setupGL(imgs) {
+  prog = gl.createProgram(); gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  gl.useProgram(prog);
+  const nx = Math.ceil(PW / STEP) + 1, ny = Math.ceil(PH / STEP) + 1, pos = new Float32Array(nx * ny * 2);
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) { pos[(j * nx + i) * 2] = Math.min(PW, i * STEP); pos[(j * nx + i) * 2 + 1] = Math.min(PH, j * STEP); }
+  const idx = new Uint32Array((nx - 1) * (ny - 1) * 6); let k = 0;
+  for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) { const a = j * nx + i; idx.set([a, a + 1, a + nx, a + 1, a + nx + 1, a + nx], k); k += 6; }
+  nIdx = k;
+  const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+  const vb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vb); gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, 'aPos'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+  ['plate', 'w1', 'w2', 'w3', 'w4'].forEach((n, i) => { tex(imgs[n], i, n === 'plate' && Q.includes('mip=on')); gl.uniform1i(gl.getUniformLocation(prog, n), i); });
+  for (const n of ['camC', 'camZ', 'par', 't', 'U1', 'U2', 'U3', 'mode', 'L']) U[n] = gl.getUniformLocation(prog, n);
+}
+function glDraw(t, cam, c, mode) {
+  gl.viewport(0, 0, glc.width, glc.height);
+  gl.clearColor(mode ? 0 : 0.18, mode ? 0 : 0.2, mode ? 0 : 0.22, mode ? 0 : 1); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.uniform2f(U.camC, cam.x, cam.y); gl.uniform1f(U.camZ, 1080 / cam.vw);
+  gl.uniform2f(U.par, -(cam.x - 560) * 0.05, -(cam.y - 1000) * 0.035);
+  gl.uniform1f(U.t, t);
+  gl.uniform4f(U.U1, c.scarfAmp, c.phase, c.hairAmp, c.g);
+  gl.uniform4f(U.U2, c.boyHead, c.dogHead, c.ears, c.bag);
+  gl.uniform4f(U.U3, c.breathBoy, c.breathDog, RIG ? 1 : 0, 0);
+  gl.uniform1i(U.mode, mode);
+  gl.uniform4f(U.L, c.light, lerp(-1.6, 1.8, sstep(BEATS.light, BEATS.light + 3.2, t)), c.blinkBoy, c.blinkDog);
+  gl.drawElements(gl.TRIANGLES, nIdx, gl.UNSIGNED_INT, 0);
+}
+
+// ---------- painterly snow (flake sprites in the painting's spatter style) ----------
+let FLAKES = [], GRAIN, FAR;
+function buildSprites() {
+  const R = rng(5);
+  for (let v = 0; v < 18; v++) { // irregular clusters of dabs, like flicked gouache
+    const c = mkCanvas(64, 64), g = c.getContext('2d'), n = 2 + Math.floor(R() * 5);
+    for (let i = 0; i < n; i++) {
+      const x = 32 + (R() - 0.5) * 18, y = 32 + (R() - 0.5) * 12, r = 2 + R() * 6;
+      g.fillStyle = rgba(R() < 0.7 ? '#f4ebd8' : '#fffaf0', 0.55 + R() * 0.45);
+      g.beginPath(); g.ellipse(x, y, r, r * (0.5 + R() * 0.5), R() * 3, 0, TAU); g.fill();
+    }
+    FLAKES.push(c);
+  }
+  GRAIN = mkCanvas(540, 960); const gg = GRAIN.getContext('2d'), id = gg.createImageData(540, 960), R2 = rng(8);
+  for (let i = 0; i < id.data.length; i += 4) { const v = R2() * 255; id.data[i] = id.data[i + 1] = id.data[i + 2] = v; id.data[i + 3] = 255; }
+  gg.putImageData(id, 0, 0);
+  FAR = mkCanvas(1080, 1920); maskC = mkCanvas(1080, 1920);
+}
+function snowLayer(g, t, c, cam, L) {
+  // L: 0 far (behind the figures), 1 mid, 2 near (large, soft, fast)
+  const R = rng(100 + L), n = [700, 150, 14][L], size = [8, 11, 40][L], spd = [0.45, 1, 2.2][L];
+  const z = 1080 / cam.vw, px = (cam.x - 560) * z * (0.3 + 0.5 * L), py = (cam.y - 1000) * z * (0.3 + 0.5 * L);
+  for (let i = 0; i < n; i++) {
+    const x0 = R() * 1500, y0 = R() * 2300, fall = 60 + R() * 70, wob = R() * TAU, sp = R(), s = size * (0.45 + R() * 0.9);
+    const vx = -(120 + 520 * c.g) * spd, vy = fall * spd * (1 + L * 0.4);
+    const x = wrap(x0 - c.windx * spd - px + 25 * Math.sin(t * (1 + sp) + wob), 1500) - 210;
+    const y = wrap(y0 + vy * t - py + 18 * turb(t * 0.5 + i, wob), 2300) - 190;
+    const stretch = 1 + Math.min(0.9, Math.hypot(vx, vy) / 900);
+    g.save(); g.translate(x, y); g.rotate(Math.atan2(vy, vx)); g.scale(stretch, 1);
+    g.globalAlpha = [0.6, 0.8, 0.4][L];
+    if (L === 2) g.globalCompositeOperation = 'screen';
+    g.drawImage(FLAKES[i % FLAKES.length], -s / 2, -s / 2, s, s);
+    g.restore();
+  }
+}
+function gustStreaks(g, t, c) { // wind made visible: broken dry-brush dashes whose density follows the gust
+  const R = rng(77);
+  g.save(); g.lineCap = 'round';
+  for (let i = 0; i < 150; i++) {
+    const x0 = R() * 1700, y0 = R() * 2200, len = 30 + R() * 110, sp = 0.7 + R() * 0.8, th = R(), ang = -0.12 - R() * 0.12;
+    const vis = sstep(th, th + 0.2, (c.g - 0.25) * 1.2); if (vis <= 0) continue;
+    const x = wrap(x0 - c.windx * 2.2 * sp, 1700) - 300, y = wrap(y0 + 140 * t * sp + 0.12 * c.windx * sp, 2200) - 140;
+    const col = R() < 0.8 ? '#f1e8d6' : '#b9c1c4';
+    let px = x;
+    for (let k = 0; k < 3; k++) { // a stroke breaks up as the dry brush runs out of paint
+      const seg = len * (0.2 + R() * 0.35), gap = len * R() * 0.15;
+      g.strokeStyle = rgba(col, (0.05 + 0.16 * R()) * vis * (1 - k * 0.25));
+      g.lineWidth = (1.5 + R() * 4.5) * (1 - k * 0.2);
+      g.beginPath(); g.moveTo(px, y + (px - x) * ang); g.lineTo(px + seg, y + (px + seg - x) * ang); g.stroke();
+      px += seg + gap;
+    }
+  }
+  g.restore();
+}
+function spray(g, t, c, cam) { // snow torn off the ground by the gust (world units -> screen)
+  const z = 1080 / cam.vw, R = rng(300);
+  for (let i = 0; i < 160; i++) {
+    const x0 = 80 + R() * 1000, tb = BEATS.gust - 0.2 + R() * 3.4, life = 0.7 + R() * 0.9, up = 40 + R() * 200, sx = 200 + R() * 500, s = 6 + R() * 16;
+    const a = (t - tb) / life; if (a < 0 || a > 1) continue;
+    const gy = TOP + 1070 + 30 * Math.abs((x0 - 520) / 520);
+    const wx = x0 - sx * a, wy = gy - up * Math.sin(a * Math.PI * 0.8);
+    const sx2 = (wx - cam.x) * z + 540, sy2 = (wy - cam.y) * z + 960;
+    g.globalAlpha = (1 - a) * 0.75;
+    g.drawImage(FLAKES[i % FLAKES.length], sx2 - s * z / 2, sy2 - s * z / 2, s * z * 1.6, s * z);
+  }
+  g.globalAlpha = 1;
+}
+function rays(g, t, c) {
+  g.save(); g.globalCompositeOperation = 'screen';
+  for (let i = 0; i < 4; i++) {
+    const a = (0.035 + 0.06 * c.light) * (0.6 + 0.8 * noise1(t * 0.5 + i * 7));
+    const cx = -100 + i * 300 + 60 * turb(t * 0.2, i + 50), w = 70 + 90 * h1(i + 2);
+    g.save(); g.translate(cx, -220); g.rotate(-0.5);
+    const lg = g.createLinearGradient(-w, 0, w, 0);
+    lg.addColorStop(0, 'rgba(255,232,190,0)'); lg.addColorStop(0.5, `rgba(255,228,180,${a})`); lg.addColorStop(1, 'rgba(255,232,190,0)');
+    g.fillStyle = lg; g.fillRect(-w, 0, 2 * w, 2900); g.restore();
+  }
+  g.restore();
+}
+
+function draw(f) {
+  const t = f / FILM.fps, cam = camera(t), c = controls(t);
+  const k = canvas.width / FILM.width;
+  // 1) figure mask pass, 2) colour pass
+  glDraw(t, cam, c, 1);
+  const mg = maskC.getContext('2d'); mg.setTransform(1, 0, 0, 1, 0, 0); mg.clearRect(0, 0, 1080, 1920); mg.drawImage(glc, 0, 0, 1080, 1920);
+  glDraw(t, cam, c, 0);
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  ctx.drawImage(glc, 0, 0, canvas.width, canvas.height);
+  ctx.setTransform(k, 0, 0, k, 0, 0);
+  if (FX) {
+    // far snow passes BEHIND the boy and the dog: cut it with the figure mask
+    const fg = FAR.getContext('2d'); fg.setTransform(1, 0, 0, 1, 0, 0); fg.globalCompositeOperation = 'source-over'; fg.clearRect(0, 0, 1080, 1920);
+    snowLayer(fg, t, c, cam, 0);
+    gustStreaks(fg, t, c);
+    fg.globalCompositeOperation = 'destination-out'; fg.drawImage(maskC, 0, 0); // mask alpha = figures
+    ctx.drawImage(FAR, 0, 0);
+    rays(ctx, t, c);
+    snowLayer(ctx, t, c, cam, 1);
+    spray(ctx, t, c, cam);
+    snowLayer(ctx, t, c, cam, 2);
+    ctx.save(); ctx.globalCompositeOperation = 'overlay'; ctx.globalAlpha = 0.05; const R = rng(f + 3);
+    ctx.drawImage(GRAIN, -R() * 200, -R() * 200, 1400, 2400); ctx.restore();
+  }
+  const v = ctx.createRadialGradient(540, 900, 520, 540, 960, 1300);
+  v.addColorStop(0, 'rgba(16,14,12,0)'); v.addColorStop(1, 'rgba(16,14,12,0.42)');
+  ctx.fillStyle = v; ctx.fillRect(0, 0, 1080, 1920);
+}
+
+function load(src) { return new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; }); }
+function resize() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; glc.width = canvas.width; glc.height = canvas.height; }
+window.FILM = FILM;
+window.seek = (f) => draw(f);
+window.ready = Promise.all(['plate.jpg', 'w1.png', 'w2.png', 'w3.png', 'w4.png'].map((n) => load(window.ASSETS[n])))
+  .then(([plate, w1, w2, w3, w4]) => { resize(); setupGL({ plate, w1, w2, w3, w4 }); buildSprites(); draw(0); });
+window.addEventListener('resize', () => { resize(); });
+if (!Q.includes('render=1')) window.ready.then(() => { let f = 0; const loop = () => { draw(f); f = (f + 1) % FILM.frames; requestAnimationFrame(loop); }; requestAnimationFrame(loop); });
+</script>
+</body>
+</html>
