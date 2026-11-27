@@ -7,3 +7,5 @@ auditoria/frames/
 auditoria/*.mp4
 auditoria/node_modules
 animation-skill-v2/scripts/node_modules
+animation-3d/node_modules/
+animation-3d/out/
