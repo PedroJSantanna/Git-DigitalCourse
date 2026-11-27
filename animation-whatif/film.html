@@ -1,0 +1,285 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>E SE... demo</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script src="timeline.js"></script>
+<script src="lib.js"></script>
+<script src="assets.js"></script>
+<script>
+// A single illustration brought to life with a mesh-warp rig (WebGL2) + painted-style particles,
+// a vertical 9:16 layout with a blurred cover background, word-by-word captions and a series tag.
+const IW = 1672, IH = 941, STEP = 5;
+const Q = location.search, FIXED = Q.includes('cam=fixed'), FX = !Q.includes('fx=off'), RIG = !Q.includes('rig=off'), NOTXT = Q.includes('txt=off');
+
+// ---------- motion controllers ----------
+const turb = (t, s) => (noise1(t * 1.1 + s) - 0.5) + 0.5 * (noise1(t * 2.9 + s * 2) - 0.5) + 0.25 * (noise1(t * 6.7 + s * 3) - 0.5);
+const NS = 6, TBL = { wind: [], boy: [], dog: [], tail: [] };
+(function () { // integrate frequencies so phases never jump
+  const dt = 1 / (FILM.fps * NS); let w = 0, b = 0, d = 0, tl = 0;
+  for (let i = 0; i <= FILM.frames * NS + NS; i++) {
+    const t = i * dt, g = 0.6 + 0.9 * turb(t, 3);
+    TBL.wind.push(w); TBL.boy.push(b); TBL.dog.push(d); TBL.tail.push(tl);
+    w += (6.5 + 4 * g) * dt; b += 2.5 * (1 + 0.12 * turb(t, 8)) * dt; d += 1.7 * (1 + 0.15 * turb(t, 9)) * dt; tl += 2.2 * (1 + 0.2 * turb(t, 10)) * dt;
+  }
+})();
+const at = (a, t) => { const x = clamp(t * FILM.fps * NS, 0, a.length - 2), i = Math.floor(x); return lerp(a[i], a[i + 1], x - i); };
+function blinkAt(t, t0) { const d = t - t0; return d < 0 || d > 0.26 ? 0 : d < 0.07 ? d / 0.07 : d < 0.12 ? 1 : 1 - (d - 0.12) / 0.14; }
+function ctrl(t) {
+  const g = 0.6 + 0.9 * turb(t, 3), bp = at(TBL.boy, t), dp = at(TBL.dog, t), tp = at(TBL.tail, t), wp = at(TBL.wind, t);
+  return {
+    g, scarfAmp: 8 + 9 * g, scarfPh: wp, hairAmp: 3 + 5 * g,
+    boyHead: 0.03 * Math.sin(TAU * bp * 0.5 + 0.4) + 0.012 * turb(t * 0.7, 11),
+    dogHead: 0.045 * Math.sin(TAU * dp + 1.0) + 0.012 * turb(t * 0.7, 12),
+    ears: 0.17 * Math.sin(TAU * dp * 2 + 0.5) * (0.6 + 0.4 * g) + 0.05 * turb(t * 3, 13),
+    bag: 0.055 * Math.sin(TAU * bp * 0.5 + 1.6) + 0.01 * turb(t, 14),
+    tail: 0.15 * Math.sin(TAU * tp + 1) + 0.04 * turb(t * 2, 15),
+    boyBob: -5.5 * Math.abs(Math.sin(Math.PI * bp)) * (0.85 + 0.3 * noise1(t * 0.9 + 2)),
+    dogBob: -9 * (0.5 + 0.5 * Math.sin(TAU * dp + 0.8)) * (0.85 + 0.3 * noise1(t * 0.8 + 6)),
+    blinkBoy: Math.max(blinkAt(t, 2.2), blinkAt(t, 5.0), blinkAt(t, 8.1), blinkAt(t, 11.3), blinkAt(t, 14.4)),
+    blinkDog: Math.max(blinkAt(t, 3.6), blinkAt(t, 9.8), blinkAt(t, 13.2)),
+    canopy: 3.5, cloud: 11 * t / 16.5, grass: 5 + 3 * g,
+  };
+}
+// camera in image coordinates: centre, visible width
+const KEYS = [
+  { t: 0.0, x: 850, y: 470, vw: 1280 }, { t: 3.0, x: 900, y: 440, vw: 1150 }, { t: 6.2, x: 640, y: 330, vw: 640 },
+  { t: 9.3, x: 1190, y: 430, vw: 640 }, { t: 12.4, x: 1090, y: 390, vw: 1180 }, { t: 16.5, x: 836, y: 470, vw: 1400 },
+];
+const HOLD = [[3.0, 3.6], [6.2, 6.8], [9.3, 9.9]]; // beats: brief holds before moves
+function camera(t) {
+  if (FIXED) return { x: 836, y: 470, s: 1080 / 1672 };
+  const K = KEYS; let i = 0; while (i < K.length - 2 && t > K[i + 1].t) i++;
+  const a = K[Math.max(0, i - 1)], b = K[i], c = K[i + 1], d = K[Math.min(K.length - 1, i + 2)];
+  const u0 = clamp((t - b.t) / (c.t - b.t)), u = u0 * u0 * (3 - 2 * u0) * 0.6 + u0 * 0.4;
+  const f = (k) => cr(a[k], b[k], c[k], d[k], u), vw = Math.exp(cr(Math.log(a.vw), Math.log(b.vw), Math.log(c.vw), Math.log(d.vw), u));
+  const s = 1080 / vw; let x = f('x') + 3 * turb(t * 0.5, 31), y = f('y') + 2.5 * turb(t * 0.5, 41);
+  x = clamp(x, vw / 2, IW - vw / 2);
+  return { x, y, s };
+}
+
+// ---------- WebGL rig ----------
+const VS = `#version 300 es
+precision highp float;
+in vec2 aPos;
+uniform sampler2D w1, w2, w3, w4, w5;
+uniform vec2 cam; uniform float sc; uniform vec2 par; uniform float t, R;
+uniform vec4 A, B, C, Dd;
+out vec2 vUV;
+float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f);
+  return mix(mix(h(i), h(i+vec2(1,0)), f.x), mix(h(i+vec2(0,1)), h(i+vec2(1,1)), f.x), f.y); }
+vec2 rot(vec2 p, vec2 c, float a){ vec2 d = p - c; float s = sin(a), k = cos(a); return c + vec2(k*d.x - s*d.y, s*d.x + k*d.y); }
+void main(){
+  vec2 uv = aPos / vec2(${IW}., ${IH}.);
+  vec3 a = texture(w1, uv).rgb, b = texture(w2, uv).rgb, c = texture(w3, uv).rgb, d = texture(w4, uv).rgb, e = texture(w5, uv).rgb;
+  float edge = smoothstep(0., 30., min(min(aPos.x, ${IW}. - aPos.x), min(aPos.y, ${IH}. - aPos.y)));
+  vec2 p = aPos;
+  // running bounce
+  p.y += clamp(c.g + a.b, 0., 1.) * C.y + clamp(c.b + b.r + c.r, 0., 1.) * C.z;
+  // heads, ears, tail, bag rotate about their roots
+  p = mix(p, rot(p, vec2(700., 262.), B.x), a.b);
+  p = mix(p, rot(p, vec2(1270., 520.), B.y), b.r);
+  vec2 ep = aPos.x < 1290. ? vec2(1215., 340.) : vec2(1345., 345.);
+  p = mix(p, rot(p, ep, B.z * (aPos.x < 1290. ? 1. : -0.8)), b.g);
+  p = mix(p, rot(p, vec2(1010., 495.), C.x), c.r);
+  p = mix(p, rot(p, vec2(470., 500.), B.w), b.b);
+  // hair streams back with turbulence
+  float hn = n2(aPos * 0.05 + vec2(t * 3., t * 0.6));
+  p += a.g * A.z * vec2(-1., -0.35) * (0.4 + 0.9 * hn);
+  // scarf: travelling wave that grows toward the free end
+  float s = clamp((620. - aPos.x) / 480., 0., 1.), k = pow(s, 1.2);
+  float wave = A.x * k * (sin(A.y - aPos.x * 0.03) + 0.45 * sin(A.y * 0.53 - aPos.x * 0.016 + 1.3))
+             + A.x * 0.8 * k * (n2(vec2(aPos.x * 0.012 - t * 2.4, aPos.y * 0.01)) - 0.5);
+  p.y += a.r * wave; p.x += a.r * k * A.x * 0.25 * sin(A.y * 0.9 - aPos.x * 0.02);
+  // canopy sways, clouds drift, grass ripples
+  p += d.r * Dd.x * 2. * vec2(n2(aPos * 0.011 + vec2(t * 0.6, 0.)) - 0.5, n2(aPos * 0.013 + vec2(0., t * 0.5)) - 0.5);
+  p.x += d.g * Dd.y;
+  float gk = 0.4 + clamp((aPos.y - 560.) / 380., 0., 1.);
+  p.x += d.b * Dd.z * 2. * gk * (n2(vec2(aPos.x * 0.02 + t * 1.6, aPos.y * 0.015)) - 0.5);
+  p.y += d.b * Dd.z * 0.5 * (n2(vec2(aPos.x * 0.03 - t * 1.2, aPos.y * 0.02 + 5.)) - 0.5);
+  p += (e.r - 0.5) * par;
+  p = aPos + (p - aPos) * edge * R;
+  vec2 q = (p - cam) * sc / vec2(540., 960.);
+  gl_Position = vec4(q.x, -q.y, 0., 1.);
+  vUV = uv;
+}`;
+const FS = `#version 300 es
+precision highp float;
+in vec2 vUV;
+uniform sampler2D plate; uniform vec3 blink, skinC, furC;
+out vec4 o;
+void lid(inout vec3 col, vec2 px, vec2 c, vec2 r, float cl, vec3 lc){
+  vec2 q = (px - c) / r; if (dot(q, q) > 0.9 || cl <= 0.) return;
+  float lidY = mix(-1.15, 1.0, cl);
+  if (q.y < lidY) col = lc;
+  col = mix(col, vec3(0.16, 0.07, 0.04), smoothstep(0.16, 0.0, abs(q.y - lidY)) * step(0.08, cl));
+}
+void main(){
+  vec3 col = texture(plate, vUV).rgb;
+  vec2 px = vUV * vec2(${IW}., ${IH}.);
+  lid(col, px, vec2(743., 177.), vec2(25., 26.), blink.x, skinC);
+  lid(col, px, vec2(805., 181.), vec2(15., 23.), blink.x, skinC);
+  lid(col, px, vec2(1299., 415.), vec2(21., 17.), blink.y, furC);
+  o = vec4(col, 1.);
+}`;
+const canvas = document.getElementById('c'), ctx = canvas.getContext('2d');
+const glc = document.createElement('canvas');
+const gl = glc.getContext('webgl2', { preserveDrawingBuffer: true, antialias: true, alpha: true, premultipliedAlpha: false });
+let prog, U = {}, nIdx, BG;
+function sh(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
+function tex(img, unit) {
+  const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, img);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+}
+function setupGL(im) {
+  prog = gl.createProgram(); gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  gl.useProgram(prog);
+  const nx = Math.ceil(IW / STEP) + 1, ny = Math.ceil(IH / STEP) + 1, pos = new Float32Array(nx * ny * 2);
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) { pos[(j * nx + i) * 2] = Math.min(IW, i * STEP); pos[(j * nx + i) * 2 + 1] = Math.min(IH, j * STEP); }
+  const idx = new Uint32Array((nx - 1) * (ny - 1) * 6); let k = 0;
+  for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) { const a = j * nx + i; idx.set([a, a + 1, a + nx, a + 1, a + nx + 1, a + nx], k); k += 6; }
+  nIdx = k;
+  gl.bindVertexArray(gl.createVertexArray());
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, 'aPos'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+  ['plate', 'w1', 'w2', 'w3', 'w4', 'w5'].forEach((n, i) => { tex(im[n], i); gl.uniform1i(gl.getUniformLocation(prog, n), i); });
+  for (const n of ['cam', 'sc', 'par', 't', 'R', 'A', 'B', 'C', 'Dd', 'blink', 'skinC', 'furC']) U[n] = gl.getUniformLocation(prog, n);
+  gl.uniform3f(U.skinC, ...LID.skin); gl.uniform3f(U.furC, ...LID.fur);
+}
+function glDraw(t, cam, c) {
+  gl.viewport(0, 0, glc.width, glc.height); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.uniform2f(U.cam, cam.x, cam.y); gl.uniform1f(U.sc, cam.s);
+  gl.uniform2f(U.par, -(cam.x - 836) * 0.045, -(cam.y - 470) * 0.03);
+  gl.uniform1f(U.t, t); gl.uniform1f(U.R, RIG ? 1 : 0);
+  gl.uniform4f(U.A, c.scarfAmp, c.scarfPh, c.hairAmp, 0);
+  gl.uniform4f(U.B, c.boyHead, c.dogHead, c.ears, c.bag);
+  gl.uniform4f(U.C, c.tail, c.boyBob, c.dogBob, 0);
+  gl.uniform4f(U.Dd, c.canopy, c.cloud, c.grass, 0);
+  gl.uniform3f(U.blink, c.blinkBoy, c.blinkDog, 0);
+  gl.drawElements(gl.TRIANGLES, nIdx, gl.UNSIGNED_INT, 0);
+}
+
+// ---------- overlays ----------
+const w2s = (cam, x, y) => [(x - cam.x) * cam.s + 540, (y - cam.y) * cam.s + 960];
+function leaf(g, x, y, size, rot, flip, col) {
+  g.save(); g.translate(x, y); g.rotate(rot); g.scale(1, flip);
+  g.beginPath(); g.moveTo(-size, 0); g.bezierCurveTo(-size * 0.4, -size * 0.7, size * 0.5, -size * 0.6, size, 0);
+  g.bezierCurveTo(size * 0.5, size * 0.6, -size * 0.4, size * 0.7, -size, 0); g.closePath();
+  g.fillStyle = col; g.fill(); g.lineWidth = Math.max(1.5, size * 0.12); g.strokeStyle = '#7a4416'; g.stroke();
+  g.beginPath(); g.moveTo(-size * 0.9, 0); g.lineTo(size * 0.8, 0); g.lineWidth = Math.max(1, size * 0.07); g.stroke(); g.restore();
+}
+function leaves(t, cam, c) {
+  const R = rng(11), cols = ['#f2b632', '#e8962a', '#f6c84a', '#d9791d'];
+  for (let i = 0; i < 14; i++) {
+    const per = 5.5 + R() * 3, ph = R(), x0 = 120 + R() * 560, y0 = 60 + R() * 130, sz = 11 + R() * 9, col = cols[i % 4], spin = (R() - 0.5) * 6, sw = 40 + R() * 70;
+    const age = fract(t / per + ph), tt = age * per;
+    const wx = x0 - 70 * tt - 40 * Math.sin(tt * 1.4 + i) - 30 * c.g * tt * 0.3, wy = y0 + 110 * tt + 28 * Math.sin(tt * 2.1 + i * 2) + 8 * tt * tt;
+    if (wy > IH - 20) continue;
+    const [sx, sy] = w2s(cam, wx, wy); const a = Math.min(1, age * 8) * (1 - sstep(0.85, 1, age));
+    ctx.globalAlpha = a; leaf(ctx, sx, sy, sz * cam.s, tt * spin + 0.5, Math.cos(tt * 3 + i), col);
+  }
+  ctx.globalAlpha = 1;
+}
+function pollen(t, cam) {
+  const R = rng(21); ctx.save(); ctx.globalCompositeOperation = 'screen';
+  for (let i = 0; i < 70; i++) {
+    const x0 = R() * IW, y0 = 300 + R() * 640, sp = 20 + R() * 40, sz = 2 + R() * 5, p = R() * TAU;
+    const wx = wrap(x0 - sp * t * 1.5 + 25 * Math.sin(t * 0.8 + p), IW + 100) - 50, wy = y0 + 18 * Math.sin(t * 1.1 + p) - 6 * t;
+    const [sx, sy] = w2s(cam, wx, ((wy % 640) + 640) % 640 + 300);
+    softDot(ctx, sx, sy, sz * 3 * cam.s, '#fff2b0', 0.45 * (0.5 + 0.5 * Math.sin(t * 2 + p)));
+  }
+  ctx.restore();
+}
+// captions: word by word, pop with overshoot; highlighted words in yellow
+const CAPS = [
+  { t0: 0.25, t1: 3.3, lines: [['E', 'SE', 'ESTA', 'CORRIDA'], ['NUNCA', 'TERMINASSE?']], hl: ['NUNCA', 'TERMINASSE?'] },
+  { t0: 3.7, t1: 6.5, lines: [['UM', 'GAROTO.', 'UM', 'CÃO.'], ['UM', 'VALE', 'SEM', 'FIM.']], hl: ['SEM', 'FIM.'] },
+  { t0: 6.9, t1: 9.6, lines: [['CADA', 'MONTANHA', 'SERIA'], ['SÓ', 'O', 'COMEÇO.']], hl: ['COMEÇO.'] },
+  { t0: 10.0, t1: 13.0, lines: [['E', 'O', 'CACHECOL', 'VERMELHO'], ['SERIA', 'O', 'MAPA.']], hl: ['MAPA.'] },
+  { t0: 13.4, t1: 16.2, y: 1300, lines: [['PARTE', '2', 'AMANHÃ!']], hl: ['AMANHÃ!'] },
+];
+function captions(t) {
+  ctx.save(); ctx.font = '900 80px "DejaVu Sans", Arial, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+  for (const c of CAPS) {
+    if (t < c.t0 || t > c.t1 + 0.25) continue;
+    const out = 1 - sstep(c.t1, c.t1 + 0.25, t), nL = c.lines.length; let wi = 0;
+    c.lines.forEach((ln, li) => {
+      let ws = ln.map((w) => ctx.measureText(w).width); const gap = 24; let tot = ws.reduce((a, b) => a + b, 0) + gap * (ln.length - 1);
+      const fit = Math.min(1, 930 / tot); tot *= fit; ws = ws.map((w) => w * fit);
+      let x = 540 - tot / 2; const y = (c.y || 1385) + (li - (nL - 1) / 2) * 104;
+      ln.forEach((w, i) => {
+        const tw = c.t0 + wi * 0.2, u = clamp((t - tw) / 0.28); wi++;
+        if (u > 0) {
+          const sc = 0.6 + 0.4 * backOut(u) + 0.0, cx = x + ws[i] / 2;
+          ctx.save(); ctx.globalAlpha = Math.min(1, u * 3) * out; ctx.translate(cx, y + 24 * (1 - easeOut(u))); ctx.scale(sc * fit, sc * fit);
+          ctx.lineWidth = 17; ctx.strokeStyle = 'rgba(20,12,8,0.95)'; ctx.strokeText(w, -ws[i] / fit / 2, 0);
+          ctx.fillStyle = c.hl.includes(w) ? '#ffd23f' : '#ffffff'; ctx.fillText(w, -ws[i] / fit / 2, 0); ctx.restore();
+        }
+        x += ws[i] + gap;
+      });
+    });
+  }
+  ctx.restore();
+}
+function badge(t) { // series tag + channel handle (placeholders for the real brand)
+  const a = easeOut(clamp(t / 0.6)); ctx.save(); ctx.globalAlpha = a;
+  const x = 60, y = 250 - 20 * (1 - a), w = 330, h = 74;
+  ctx.fillStyle = 'rgba(15,12,10,0.62)'; ctx.beginPath(); ctx.roundRect(x, y, w, h, 37); ctx.fill();
+  ctx.fillStyle = '#ffd23f'; ctx.beginPath(); ctx.arc(x + 37, y + 37, 22, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#2a1a08'; ctx.font = '900 30px "DejaVu Sans", Arial, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('?', x + 37, y + 39);
+  ctx.fillStyle = '#fff'; ctx.textAlign = 'left'; ctx.font = '900 30px "DejaVu Sans", Arial, sans-serif'; ctx.fillText('E SE…  EP. 1', x + 76, y + 38);
+  ctx.restore();
+}
+function cta(t) {
+  const u = easeOut(clamp((t - 13.9) / 0.5)); if (u <= 0) return;
+  const pulse = 1 + 0.04 * Math.sin(t * 6), w = 560, h = 88;
+  ctx.save(); ctx.globalAlpha = u * (1 - sstep(16.2, 16.5, t)); ctx.translate(540, 1428 + 30 * (1 - u)); ctx.scale(pulse, pulse);
+  ctx.fillStyle = '#ff3b30'; ctx.beginPath(); ctx.roundRect(-w / 2, -h / 2, w, h, 48); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.font = '900 36px "DejaVu Sans", Arial, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('SEGUIR  @seucanal', 0, 3);
+  ctx.restore();
+}
+
+function draw(f) {
+  const t = f / FILM.fps, cam = camera(t), c = ctrl(t), k = canvas.width / FILM.width;
+  glDraw(t, cam, c);
+  ctx.setTransform(k, 0, 0, k, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = '#1b2a1a'; ctx.fillRect(0, 0, 1080, 1920);
+  ctx.drawImage(BG, -210 - (cam.x - 836) * 0.18, 0, 1500, 1920);
+  // soft shadow on the bands next to the illustration
+  const top = (0 - cam.y) * cam.s + 960, bot = (IH - cam.y) * cam.s + 960;
+  ctx.save(); const gT = ctx.createLinearGradient(0, top - 60, 0, top); gT.addColorStop(0, 'rgba(0,0,0,0)'); gT.addColorStop(1, 'rgba(0,0,0,0.38)'); ctx.fillStyle = gT; ctx.fillRect(0, top - 60, 1080, 60);
+  const gB = ctx.createLinearGradient(0, bot, 0, bot + 60); gB.addColorStop(0, 'rgba(0,0,0,0.38)'); gB.addColorStop(1, 'rgba(0,0,0,0)'); ctx.fillStyle = gB; ctx.fillRect(0, bot, 1080, 60); ctx.restore();
+  ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(glc, 0, 0, canvas.width, canvas.height); ctx.restore();
+  if (FX) {
+    // sun glow from the upper right, breathing
+    ctx.save(); ctx.beginPath(); ctx.rect(0, Math.max(0, top), 1080, Math.min(1920, bot) - Math.max(0, top)); ctx.clip();
+    ctx.globalCompositeOperation = 'screen'; const [gx, gy] = w2s(cam, 1500, 40); softDot(ctx, gx, gy, 700 * cam.s, '#fff0b8', 0.28 + 0.05 * Math.sin(t * 1.3)); ctx.restore();
+    leaves(t, cam, c); pollen(t, cam);
+  }
+  const v = ctx.createRadialGradient(540, 960, 650, 540, 960, 1250); v.addColorStop(0, 'rgba(10,8,6,0)'); v.addColorStop(1, 'rgba(10,8,6,0.35)'); ctx.fillStyle = v; ctx.fillRect(0, 0, 1080, 1920);
+  if (!NOTXT) { badge(t); captions(t); cta(t); }
+  const fade = (1 - sstep(0, 0.3, t)) + sstep(16.0, 16.5, t); if (fade > 0) { ctx.fillStyle = `rgba(0,0,0,${clamp(fade)})`; ctx.fillRect(0, 0, 1080, 1920); }
+}
+function load(src) { return new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; }); }
+function resize() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; glc.width = canvas.width; glc.height = canvas.height; }
+window.FILM = FILM; window.seek = (f) => draw(f);
+window.ready = Promise.all(['plate.jpg', 'bg.jpg', 'w1.png', 'w2.png', 'w3.png', 'w4.png', 'w5.png'].map((n) => load(ASSETS[n])))
+  .then(([plate, bg, w1, w2, w3, w4, w5]) => { BG = bg; resize(); setupGL({ plate, w1, w2, w3, w4, w5 }); draw(0); });
+window.addEventListener('resize', () => resize());
+if (!Q.includes('render=1')) window.ready.then(() => { let f = 0; const loop = () => { draw(f); f = (f + 1) % FILM.frames; requestAnimationFrame(loop); }; requestAnimationFrame(loop); });
+</script>
+</body>
+</html>

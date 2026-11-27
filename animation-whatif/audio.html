@@ -1,0 +1,145 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>O Cachecol Vermelho: som</title></head>
+<body>
+<script src="timeline.js"></script>
+<script>
+// Music bed, wind and effects (painting version), all synthesised. Cues come from timeline.js.
+function seeded(seed) { let s = seed; return () => { s = (s * 16807) % 2147483647; return s / 2147483647; }; }
+function noiseBuffer(ctx, seconds, seed = 1, ch = 1) {
+  const b = ctx.createBuffer(ch, Math.ceil(seconds * ctx.sampleRate), ctx.sampleRate);
+  for (let c = 0; c < ch; c++) { const d = b.getChannelData(c), r = seeded(seed + c * 7919); for (let i = 0; i < d.length; i++) d[i] = r() * 2 - 1; }
+  return b;
+}
+function impulse(ctx, seconds, decay, seed) {
+  const b = ctx.createBuffer(2, Math.ceil(seconds * ctx.sampleRate), ctx.sampleRate);
+  for (let c = 0; c < 2; c++) {
+    const d = b.getChannelData(c), r = seeded(seed + c);
+    for (let i = 0; i < d.length; i++) d[i] = (r() * 2 - 1) * Math.pow(1 - i / d.length, decay);
+  }
+  return b;
+}
+const N = (m) => 440 * Math.pow(2, (m - 69) / 12); // midi to Hz
+
+function env(ctx, g, t0, t1, peak, atk = 0.6, rel = 0.8) {
+  g.gain.setValueAtTime(0, t0);
+  g.gain.linearRampToValueAtTime(peak, t0 + atk);
+  g.gain.setValueAtTime(peak, Math.max(t0 + atk, t1 - rel));
+  g.gain.linearRampToValueAtTime(0, t1);
+}
+function pad(ctx, out, midi, t0, t1, vol, bright) {
+  const g = ctx.createGain(); env(ctx, g, t0, t1, vol, 0.9, 1.0);
+  const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 0.6;
+  lp.frequency.setValueAtTime(bright * 0.6, t0); lp.frequency.linearRampToValueAtTime(bright, t1);
+  lp.connect(g); g.connect(out);
+  for (const [type, det] of [['sawtooth', -8], ['sawtooth', 8], ['triangle', 0]]) {
+    const o = ctx.createOscillator(); o.type = type; o.frequency.value = N(midi); o.detune.value = det;
+    o.connect(lp); o.start(t0); o.stop(t1 + 0.05);
+  }
+}
+function bass(ctx, out, midi, t0, t1, vol) {
+  const g = ctx.createGain(); env(ctx, g, t0, t1, vol, 0.4, 0.6);
+  const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = N(midi);
+  o.connect(g); g.connect(out); o.start(t0); o.stop(t1 + 0.05);
+}
+function bell(ctx, out, midi, t, vol, dur = 2.5) {
+  const f = N(midi);
+  for (const [mul, a, d] of [[1, 1, dur], [2.76, 0.35, dur * 0.5], [5.4, 0.15, dur * 0.25], [2, 0.3, dur * 0.7]]) {
+    const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = f * mul;
+    const g = ctx.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol * a, t + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+    o.connect(g); g.connect(out); o.start(t); o.stop(t + d + 0.05);
+  }
+}
+function noiseHit(ctx, out, t, dur, type, f0, f1, q, vol, seed, atk = 0.3) {
+  const src = ctx.createBufferSource(); src.buffer = noiseBuffer(ctx, dur + 0.1, seed);
+  const bp = ctx.createBiquadFilter(); bp.type = type; bp.Q.value = q;
+  bp.frequency.setValueAtTime(f0, t); bp.frequency.exponentialRampToValueAtTime(f1, t + dur * 0.8);
+  const g = ctx.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + dur * atk);
+  g.gain.exponentialRampToValueAtTime(0.0008, t + dur);
+  src.connect(bp); bp.connect(g); g.connect(out); src.start(t); src.stop(t + dur + 0.05);
+}
+function softHit(ctx, out, t, vol) {
+  const o = ctx.createOscillator(); o.type = 'sine';
+  o.frequency.setValueAtTime(140, t); o.frequency.exponentialRampToValueAtTime(42, t + 0.6);
+  const g = ctx.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + 0.01); g.gain.exponentialRampToValueAtTime(0.001, t + 1.2);
+  o.connect(g); g.connect(out); o.start(t); o.stop(t + 1.3);
+  noiseHit(ctx, out, t, 0.12, 'highpass', 2000, 1500, 0.7, vol * 0.25, 77, 0.05);
+}
+function shimmer(ctx, out, t, dur, vol) {
+  [88, 91, 95, 98, 100, 103].forEach((m, i) => {
+    const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = N(m);
+    const trem = ctx.createOscillator(); trem.frequency.value = 9 + i * 1.7;
+    const tg = ctx.createGain(); tg.gain.value = 0.5;
+    const g = ctx.createGain(); g.gain.setValueAtTime(0, t + i * 0.06); g.gain.linearRampToValueAtTime(vol, t + i * 0.06 + 0.1);
+    g.gain.exponentialRampToValueAtTime(0.0005, t + dur);
+    trem.connect(tg); tg.connect(g.gain);
+    o.connect(g); g.connect(out); o.start(t); o.stop(t + dur + 0.05); trem.start(t); trem.stop(t + dur + 0.05);
+  });
+}
+function whaleCall(ctx, out, t, vol) {
+  const d = 2.6;
+  for (const [mul, a] of [[1, 1], [2, 0.35], [3.01, 0.12]]) {
+    const o = ctx.createOscillator(); o.type = 'sine';
+    o.frequency.setValueAtTime(190 * mul, t); o.frequency.exponentialRampToValueAtTime(320 * mul, t + 0.9);
+    o.frequency.exponentialRampToValueAtTime(240 * mul, t + 1.8); o.frequency.exponentialRampToValueAtTime(150 * mul, t + d);
+    const vib = ctx.createOscillator(); vib.frequency.value = 5.2; const vg = ctx.createGain(); vg.gain.value = 6 * mul;
+    vib.connect(vg); vg.connect(o.frequency);
+    const g = ctx.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol * a, t + 0.7);
+    g.gain.setValueAtTime(vol * a, t + d - 0.9); g.gain.linearRampToValueAtTime(0, t + d);
+    o.connect(g); g.connect(out); o.start(t); o.stop(t + d + 0.05); vib.start(t); vib.stop(t + d + 0.05);
+  }
+}
+
+
+function kick(ctx, out, t, vol) {
+  const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.setValueAtTime(150, t); o.frequency.exponentialRampToValueAtTime(48, t + 0.14);
+  const g = ctx.createGain(); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.32);
+  o.connect(g); g.connect(out); o.start(t); o.stop(t + 0.35);
+}
+function hat(ctx, out, t, vol, open) { noiseHit(ctx, out, t, open ? 0.18 : 0.05, 'highpass', 7000, 7000, 0.7, vol, 33 + Math.floor(t * 100) % 50, 0.05); }
+function clap(ctx, out, t, vol) { for (const d of [0, 0.012, 0.026]) noiseHit(ctx, out, t + d, 0.16, 'bandpass', 1500, 1500, 1.1, vol, 61, 0.05); }
+function pluck(ctx, out, midi, t, vol) {
+  const o = ctx.createOscillator(); o.type = 'triangle'; o.frequency.value = N(midi);
+  const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.setValueAtTime(3200, t); lp.frequency.exponentialRampToValueAtTime(500, t + 0.35);
+  const g = ctx.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + 0.006); g.gain.exponentialRampToValueAtTime(0.001, t + 0.45);
+  o.connect(lp); lp.connect(g); g.connect(out); o.start(t); o.stop(t + 0.5);
+}
+window.renderAudio = async (sampleRate, seconds) => {
+  const ctx = new OfflineAudioContext(2, Math.ceil(sampleRate * seconds), sampleRate);
+  const master = ctx.createGain(); master.gain.value = 0.9;
+  const comp = ctx.createDynamicsCompressor(); comp.threshold.value = -14; comp.ratio.value = 3.5; master.connect(comp); comp.connect(ctx.destination);
+  const rev = ctx.createConvolver(); rev.buffer = impulse(ctx, 2.6, 2.4, 5); const revOut = ctx.createGain(); revOut.gain.value = 0.4; rev.connect(revOut); revOut.connect(master);
+  const fx = ctx.createGain(); fx.connect(master); fx.connect(rev);
+  const bed = ctx.createGain(); bed.connect(master); bed.connect(rev);
+  bed.gain.setValueAtTime(0, 0); bed.gain.linearRampToValueAtTime(0.3, 0.3); bed.gain.setValueAtTime(0.3, seconds - 0.8); bed.gain.linearRampToValueAtTime(0, seconds);
+  const beat = 60 / 112, bar = beat * 4;
+  const CH = [[48, [55, 60, 64, 67]], [43, [55, 59, 62, 67]], [45, [57, 60, 64, 69]], [41, [53, 57, 60, 65]]];
+  for (let b = 0; b * bar < seconds; b++) {
+    const t0 = b * bar, [root, notes] = CH[b % 4], t1 = Math.min(seconds, t0 + bar + 0.3);
+    bass(ctx, bed, root, t0, t1, 0.34);
+    for (const m of notes) pad(ctx, bed, m, t0, t1, 0.04, 1500);
+    if (t0 >= 2.8) for (let i = 0; i < 8; i++) { const tt = t0 + i * beat / 2; if (tt < seconds - 0.5) pluck(ctx, bed, notes[[0, 1, 2, 3, 2, 1, 2, 3][i]] + 12, tt, 0.07); }
+  }
+  // drums: kick + hats from the first beat drop, clap from the second drop
+  for (let t = 3.5; t < seconds - 0.7; t += beat) {
+    kick(ctx, bed, t, 0.5); hat(ctx, bed, t + beat / 2, 0.05, false);
+    if (t >= 9.9) { hat(ctx, bed, t, 0.03, false); if (Math.round((t - 3.5) / beat) % 2 === 1) clap(ctx, bed, t, 0.12); }
+  }
+  // wind bed
+  const wsrc = ctx.createBufferSource(); wsrc.buffer = noiseBuffer(ctx, seconds, 11, 2);
+  const wbp = ctx.createBiquadFilter(); wbp.type = 'bandpass'; wbp.frequency.value = 500; wbp.Q.value = 0.7; const wg = ctx.createGain(); wg.gain.value = 0.04;
+  wsrc.connect(wbp); wbp.connect(wg); wg.connect(master); wsrc.start(0);
+  let seed = 100;
+  for (const c of CUES) {
+    seed += 13;
+    if (c.kind === 'riser') noiseHit(ctx, fx, c.t, 2.9, 'bandpass', 300, 5000, 1.6, 0.35, seed, 0.95);
+    if (c.kind === 'whoosh') noiseHit(ctx, fx, c.t - 0.25, 0.8, 'bandpass', 300, 3500, 1.3, 0.5, seed, 0.5);
+    if (c.kind === 'hit') softHit(ctx, fx, c.t, 0.55);
+    if (c.kind === 'chime') { bell(ctx, fx, 84, c.t, 0.14, 3.2); bell(ctx, fx, 88, c.t + 0.08, 0.1, 3.2); bell(ctx, fx, 91, c.t + 0.16, 0.08, 3.2); bell(ctx, fx, 96, c.t + 0.3, 0.07, 3.2); }
+  }
+  return ctx.startRendering();
+};
+</script>
+</body>
+</html>
