@@ -1,6 +1,6 @@
 function whale4(t) {
   const u = clamp((t - 12) / 4.8);
-  return { x: lerp(1350, 560, easeOut(u)) - 60 * u, y: lerp(1550, 900, ease(u)), s: lerp(0.8, 0.98, u), rot: 0.55 - 0.12 * u, glow: 1 };
+  return { x: lerp(1000, 500, easeOut(u)) - 60 * u, y: lerp(1250, 740, ease(u)), s: lerp(0.8, 0.98, u), rot: 0.55 - 0.12 * u, glow: 1 };
 }
 SHOT_DRAW[4] = (ctx, t) => {
   const a = clamp((t - 12) / 0.55), off = 1700 * (1 - easeOut(a)), offPrev = 1700 * (1 - easeOut(clamp((t - 12 - 1 / 30) / 0.55)));
