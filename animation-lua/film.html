@@ -1,0 +1,323 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>E SE a Lua sumisse</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script src="timeline.js"></script>
+<script src="lib.js"></script>
+<script>
+// "E SE a Lua sumisse?" : science explainer short, all drawn in code (2D canvas + per-pixel lit spheres).
+const W = 1080, H = 1920;
+const canvas = document.getElementById('c'), ctx = canvas.getContext('2d');
+const FONT = '"DejaVu Sans", Arial, sans-serif';
+const spring = (tau, w, z) => { if (tau <= 0) return 0; const wd = w * Math.sqrt(1 - z * z); return 1 - Math.exp(-z * w * tau) * (Math.cos(wd * tau) + (z / Math.sqrt(1 - z * z)) * Math.sin(wd * tau)); };
+const lerpC = (a, b, t) => a.map((v, i) => Math.round(lerp(v, b[i], t)));
+const rgb = (c, a = 1) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+
+// ---------- procedural planet textures ----------
+function hash3(x, y, z) { let h = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(z, 1440662683); h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; }
+function vn3(x, y, z) {
+  const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z); let xf = x - xi, yf = y - yi, zf = z - zi;
+  xf = xf * xf * (3 - 2 * xf); yf = yf * yf * (3 - 2 * yf); zf = zf * zf * (3 - 2 * zf);
+  const l = (a, b, t) => a + (b - a) * t;
+  return l(l(l(hash3(xi, yi, zi), hash3(xi + 1, yi, zi), xf), l(hash3(xi, yi + 1, zi), hash3(xi + 1, yi + 1, zi), xf), yf),
+           l(l(hash3(xi, yi, zi + 1), hash3(xi + 1, yi, zi + 1), xf), l(hash3(xi, yi + 1, zi + 1), hash3(xi + 1, yi + 1, zi + 1), xf), yf), zf);
+}
+function fbm3(x, y, z, o) { let a = 0, f = 1, m = 0.5; for (let i = 0; i < o; i++) { a += m * vn3(x * f, y * f, z * f); f *= 2; m *= 0.5; } return a; }
+const TW = 512, TH = 256, EARTH = { w: TW, h: TH, data: new Uint8ClampedArray(TW * TH * 4) }, CLOUD = { w: TW, h: TH, data: new Uint8ClampedArray(TW * TH * 4) }, MOON = { w: TW, h: TH, data: new Uint8ClampedArray(TW * TH * 4) };
+function buildTextures() {
+  const R = rng(5), craters = [];
+  for (let i = 0; i < 170; i++) { const u = R() * 2 - 1, a = R() * TAU, s = Math.sqrt(1 - u * u), ar = 0.016 + 0.075 * Math.pow(R(), 2.4); craters.push([s * Math.cos(a), u, s * Math.sin(a), ar, Math.cos(ar * 1.25)]); }
+  for (let ty = 0; ty < TH; ty++) for (let tx = 0; tx < TW; tx++) {
+    const lon = (tx + 0.5) / TW * TAU - Math.PI, lat = (0.5 - (ty + 0.5) / TH) * Math.PI, cl = Math.cos(lat);
+    const px = cl * Math.sin(lon), py = Math.sin(lat), pz = cl * Math.cos(lon), i = (ty * TW + tx) * 4;
+    // Earth
+    const n = fbm3(px * 1.7 + 3.1, py * 1.7, pz * 1.7, 5), e = n - 0.5; let c;
+    if (e > 0) {
+      const dry = fbm3(px * 2.4 + 8, py * 2.4, pz * 2.4, 3), alt = clamp(e * 5, 0, 1);
+      c = lerpC(lerpC([58, 152, 70], [196, 172, 100], clamp((dry - 0.42) * 4, 0, 1)), [120, 104, 88], alt * alt);
+    } else c = lerpC(lerpC([10, 44, 122], [28, 110, 214], clamp(1 + e * 5, 0, 1)), [70, 190, 232], clamp(1 + e * 25, 0, 1) * clamp(1 + e * 25, 0, 1) * 0.0 + clamp((e + 0.035) * 28, 0, 1) * 0);
+    if (e <= 0 && e > -0.035) c = lerpC(c, [64, 186, 230], (1 - (-e) / 0.035) * 0.75);
+    if (Math.abs(lat) > 1.36 + 0.12 * (n - 0.5)) c = [240, 246, 250];
+    EARTH.data[i] = c[0]; EARTH.data[i + 1] = c[1]; EARTH.data[i + 2] = c[2]; EARTH.data[i + 3] = 255;
+    const cv = clamp((fbm3(px * 2.6 + 9, py * 2.6 + 4, pz * 2.6, 5) - 0.5) * 3.4, 0, 1) * 0.9;
+    CLOUD.data[i] = 255; CLOUD.data[i + 1] = 255; CLOUD.data[i + 2] = 255; CLOUD.data[i + 3] = cv * 255;
+    // Moon
+    let v = 0.66 + 0.2 * (fbm3(px * 5, py * 5, pz * 5, 4) - 0.5); const maria = clamp((fbm3(px * 1.3 + 5, py * 1.3, pz * 1.3, 3) - 0.52) * 7, 0, 1); v *= 1 - 0.38 * maria;
+    for (const k of craters) {
+      const d = px * k[0] + py * k[1] + pz * k[2]; if (d < k[4]) continue;
+      const q = Math.acos(Math.min(1, d)) / k[3];
+      if (q < 1) v -= 0.14 * (1 - q * q) + 0.02; v += 0.15 * Math.exp(-Math.pow((q - 1.02) / 0.1, 2));
+    }
+    v = clamp(v, 0.12, 1) * 255;
+    MOON.data[i] = v * 1.0; MOON.data[i + 1] = v * 0.985; MOON.data[i + 2] = v * 0.94; MOON.data[i + 3] = 255;
+  }
+}
+const SPH = {};
+function geom(S) {
+  if (SPH[S]) return SPH[S];
+  const n = S * S, nx = new Float32Array(n), ny = new Float32Array(n), nz = new Float32Array(n), al = new Float32Array(n);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const u = (x + 0.5) / S * 2 - 1, v = -((y + 0.5) / S * 2 - 1), r2 = u * u + v * v, i = y * S + x, r = Math.sqrt(r2);
+    al[i] = clamp((1 - r) * S * 0.5 + 0.5, 0, 1);
+    if (r2 < 1) { nx[i] = u; ny[i] = v; nz[i] = Math.sqrt(1 - r2); } else { nx[i] = u / r; ny[i] = v / r; nz[i] = 0; }
+  }
+  const cv = mkCanvas(S, S), g = cv.getContext('2d');
+  return (SPH[S] = { nx, ny, nz, al, cv, g, img: g.createImageData(S, S) });
+}
+function sphere(S, tex, o) { // lit sphere with spin, axis tilt (z), pitch (x), optional clouds and atmosphere rim
+  const G = geom(S), d = G.img.data, { nx, ny, nz, al } = G;
+  const cp = Math.cos(o.pitch || 0), sp = Math.sin(o.pitch || 0), ct = Math.cos(o.tilt || 0), st = Math.sin(o.tilt || 0), cs = Math.cos(o.spin || 0), ss = Math.sin(o.spin || 0);
+  const L = o.L, amb = o.amb ?? 0.1, T = tex.data, CL = o.cloud, rim = o.rim;
+  for (let i = 0; i < S * S; i++) {
+    const a = al[i]; if (a <= 0) { d[i * 4 + 3] = 0; continue; }
+    const x = nx[i], y = ny[i], z = nz[i];
+    const y1 = y * cp + z * sp, z1 = -y * sp + z * cp;
+    const x2 = x * ct + y1 * st, y2 = -x * st + y1 * ct;
+    const x3 = x2 * cs - z1 * ss, z3 = x2 * ss + z1 * cs;
+    const lat = Math.asin(y2 < -1 ? -1 : y2 > 1 ? 1 : y2), lon = Math.atan2(x3, z3);
+    const tx = Math.min(TW - 1, ((lon / TAU + 0.5) * TW) | 0), ty = Math.min(TH - 1, Math.max(0, ((0.5 - lat / Math.PI) * TH) | 0)), ti = (ty * TW + tx) * 4;
+    let r = T[ti], g = T[ti + 1], b = T[ti + 2];
+    if (CL) { const cx = ((((lon + CL.off) / TAU + 0.5) * TW) | 0) % TW, cc = CL.tex.data[(ty * TW + (cx + TW) % TW) * 4 + 3] / 255; r += (255 - r) * cc; g += (255 - g) * cc; b += (255 - b) * cc; }
+    const dl = x * L[0] + y * L[1] + z * L[2], u = clamp((dl + 0.05) / 0.5), sh = u * u * (3 - 2 * u), k = amb + (1 - amb) * sh;
+    r *= k; g *= k; b *= k;
+    if (rim) { const rm = Math.pow(1 - z, 2.2) * (0.2 + 0.8 * sh); r += rim[0] * rm; g += rim[1] * rm; b += rim[2] * rm; }
+    d[i * 4] = r; d[i * 4 + 1] = g; d[i * 4 + 2] = b; d[i * 4 + 3] = a * 255;
+  }
+  G.g.putImageData(G.img, 0, 0); return G.cv;
+}
+function drawBody(cx, cy, r, S, tex, o, glow) {
+  if (glow) { ctx.save(); ctx.globalCompositeOperation = 'screen'; softDot(ctx, cx, cy, r * glow.k, glow.col, glow.a); ctx.restore(); }
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high'; ctx.drawImage(sphere(S, tex, o), cx - r, cy - r, 2 * r, 2 * r);
+}
+
+// ---------- shared pieces ----------
+const STARS = (() => { const R = rng(3); return Array.from({ length: 340 }, () => ({ x: R() * 1400 - 160, y: R() * 2200 - 140, s: 0.7 + R() * 2.2, p: R() * TAU, sp: 1 + R() * 3, d: 0.15 + R() * 0.85 })); })();
+function space(t, ox, oy, bright = 1, top = [5, 8, 24], bot = [13, 26, 68]) {
+  const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, rgb(top)); g.addColorStop(1, rgb(bot)); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.save(); ctx.globalCompositeOperation = 'screen';
+  softDot(ctx, 220 - ox * 0.1, 400 - oy * 0.1, 700, '#5b3fd1', 0.10 * bright); softDot(ctx, 900 - ox * 0.1, 1350 - oy * 0.1, 800, '#1fb8d6', 0.09 * bright); ctx.restore();
+  for (const s of STARS) {
+    const x = wrap(s.x - ox * s.d * 0.4, 1400) - 160, y = wrap(s.y - oy * s.d * 0.4, 2200) - 140, a = (0.35 + 0.65 * Math.sin(t * s.sp + s.p) ** 2) * bright;
+    ctx.fillStyle = `rgba(235,242,255,${Math.min(1, a)})`; ctx.beginPath(); ctx.arc(x, y, s.s * (0.7 + 0.3 * bright), 0, TAU); ctx.fill();
+  }
+}
+function popFx(x, y, age, big = 1) { // ring + sparkles + flash, closed form
+  if (age < 0 || age > 1.4) return;
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  if (age < 0.4) softDot(ctx, x, y, 420 * big * (0.4 + age), '#fff4cc', 0.9 * (1 - age / 0.4));
+  const u = easeOut(clamp(age / 0.8)); ctx.strokeStyle = `rgba(255,236,170,${0.9 * (1 - u)})`; ctx.lineWidth = 3 + 16 * (1 - u); ctx.beginPath(); ctx.arc(x, y, (30 + 520 * u) * big, 0, TAU); ctx.stroke();
+  const R = rng(77);
+  for (let i = 0; i < 46; i++) { const an = R() * TAU, sp = (200 + R() * 520) * big, d = sp * (1 - Math.exp(-age * 2.6)) / 2.6; softDot(ctx, x + Math.cos(an) * d, y + Math.sin(an) * d + 60 * age * age, (6 + R() * 12) * big, '#ffe9a8', Math.max(0, 1 - age / 1.3) * 0.9); }
+  ctx.restore();
+}
+function sunGlyph(cx, cy, r, t, col = '#ffd23f', dim = 0) {
+  ctx.save(); ctx.translate(cx, cy); ctx.globalCompositeOperation = 'screen'; softDot(ctx, 0, 0, r * 3.2, col, 0.35 * (1 - dim)); ctx.globalCompositeOperation = 'source-over';
+  ctx.rotate(t * 0.25); ctx.strokeStyle = col; ctx.lineWidth = r * 0.12; ctx.lineCap = 'round'; ctx.globalAlpha = 1 - 0.8 * dim;
+  for (let i = 0; i < 14; i++) { ctx.rotate(TAU / 14); ctx.beginPath(); ctx.moveTo(r * 1.25, 0); ctx.lineTo(r * (1.55 + 0.12 * Math.sin(t * 3 + i)), 0); ctx.stroke(); }
+  const g = ctx.createRadialGradient(-r * 0.25, -r * 0.25, r * 0.1, 0, 0, r); g.addColorStop(0, lerpHex('#fff6c8', '#6a2a14', dim)); g.addColorStop(1, lerpHex('#ffb629', '#2a0f0a', dim)); ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, r, 0, TAU); ctx.fill(); ctx.restore();
+}
+function lerpHex(a, b, t) { return rgb(lerpC(hexRGB(a), hexRGB(b), clamp(t))); }
+function pill(x, y, w, h, fill) { ctx.fillStyle = fill; ctx.beginPath(); ctx.roundRect(x, y, w, h, h / 2); ctx.fill(); }
+
+// ---------- scenes (absolute time t) ----------
+const MOON_A = { x: 540, y: 860, r: 330 };
+function sceneA(t) {
+  space(t, 12 * t, 6 * t);
+  const z = 1 + 0.07 * t / 3.6; ctx.save(); ctx.translate(540, 900); ctx.scale(z, z); ctx.translate(-540, -900);
+  const v = t < 2.75 ? 1 : 1 - easeIn(clamp((t - 2.75) / 0.32)), spin = 0.4 + t * 0.35;
+  if (v > 0.01) {
+    const r = MOON_A.r * v, cy = MOON_A.y + 14 * Math.sin(t * 1.2) * v;
+    ctx.save(); ctx.translate(MOON_A.x, cy); ctx.rotate(t > 2.75 ? (t - 2.75) * 14 : 0); ctx.translate(-MOON_A.x, -cy);
+    drawBody(MOON_A.x, cy, r, 420, MOON, { spin, tilt: -0.1, L: [0.22, 0.28, 0.93], amb: 0.1 }, { k: 2.0, col: '#cfe0ff', a: 0.28 * v });
+    ctx.restore();
+  }
+  popFx(MOON_A.x, MOON_A.y, t - 2.92);
+  ctx.restore();
+}
+function sceneB(t) {
+  const tb = Math.max(0, t - 3.6); space(t, 10 * tb, 4 * tb, 1);
+  ctx.save(); const z = 1 + 0.025 * Math.min(1, tb / 5.4); ctx.translate(540, 740); ctx.scale(z, z); ctx.translate(-540, -740);
+  const cx = 540, cy = 740, R = 165, popT = 1.3, moonOn = tb < popT, ang = -2.5 + 0.3 * tb, angPop = -2.5 + 0.3 * popT;
+  const sp = spring(tb - popT, 5.5, 0.5), bulge = lerp(58, 17, sp), a0 = ((angPop % Math.PI) + Math.PI) % Math.PI, axis = moonOn ? ang : lerp(a0, 0, sp);
+  const ell = (a, b, rot, fill, stroke, dash) => { ctx.save(); ctx.translate(cx, cy); ctx.rotate(rot); ctx.beginPath(); ctx.ellipse(0, 0, a, b, 0, 0, TAU); if (fill) { ctx.fillStyle = fill; ctx.fill(); } if (stroke) { ctx.setLineDash(dash || []); ctx.strokeStyle = stroke; ctx.lineWidth = 5; ctx.stroke(); } ctx.restore(); };
+  // ocean bulge (tide), with the "before" shape kept as a dashed ghost after the Moon is gone
+  ell(R + bulge, R + bulge * 0.12, axis, 'rgba(60,200,255,0.55)', 'rgba(190,240,255,0.95)');
+  if (!moonOn) { const ga = clamp((tb - popT) / 0.4); ctx.globalAlpha = ga; ell(R + 58, R + 7, a0, null, 'rgba(255,255,255,0.7)', [14, 12]); ctx.globalAlpha = 1; }
+  drawBody(cx, cy, R, 330, EARTH, { spin: tb * 0.9, pitch: Math.PI / 2, tilt: 0, L: [0.85, 0.1, 0.5], amb: 0.2, cloud: { tex: CLOUD, off: tb * 0.3 }, rim: [60, 130, 255] });
+  // Sun on the right with a small pull arrow
+  sunGlyph(960, cy, 62, t); const arrow = (x0, y0, x1, y1, col, w) => { ctx.save(); ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = w; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke(); const an = Math.atan2(y1 - y0, x1 - x0); ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x1 - 22 * Math.cos(an - 0.45), y1 - 22 * Math.sin(an - 0.45)); ctx.lineTo(x1 - 22 * Math.cos(an + 0.45), y1 - 22 * Math.sin(an + 0.45)); ctx.closePath(); ctx.fill(); ctx.restore(); };
+  arrow(cx + R + 24, cy, cx + R + 24 + 70, cy, '#ffd23f', 9);
+  ctx.font = `900 30px ${FONT}`; ctx.textAlign = 'center'; ctx.fillStyle = '#ffd23f'; ctx.fillText('SOL', 960, cy + 100);
+  if (moonOn) {
+    const mx = cx + 300 * Math.cos(ang), my = cy + 300 * Math.sin(ang), ex = cx + (R + 22) * Math.cos(ang), ey = cy + (R + 22) * Math.sin(ang);
+    drawBody(mx, my, 52, 128, MOON, { spin: tb * 0.3, L: [0.85, 0.1, 0.5], amb: 0.12 }, { k: 2.4, col: '#cfe0ff', a: 0.25 });
+    arrow(ex, ey, cx + (R + 112) * Math.cos(ang), cy + (R + 112) * Math.sin(ang), '#e8f4ff', 9);
+    ctx.fillStyle = '#e8f4ff'; ctx.fillText('LUA', mx, my + 92);
+  } else {
+    const mx = cx + 300 * Math.cos(angPop), my = cy + 300 * Math.sin(angPop); popFx(mx, my, tb - popT, 0.5);
+    const g = clamp((tb - popT - 0.35) / 0.4); ctx.globalAlpha = g; ctx.font = `900 34px ${FONT}`; ctx.fillStyle = '#ffffff';
+    const lx = cx + (R + 120) * Math.cos(a0 + Math.PI), ly = cy + (R + 120) * Math.sin(a0 + Math.PI); ctx.fillText('ANTES', lx, ly + 10);
+    ctx.fillStyle = '#9be7ff'; ctx.fillText('DEPOIS', cx - (R + 17) - 100, cy + 12); ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+  // tide strength gauge
+  const gu = clamp((tb - 0.2) / 0.5), pct = moonOn ? 100 : Math.round(lerp(100, 33, clamp(sp)));
+  ctx.save(); ctx.globalAlpha = gu; ctx.font = `900 38px ${FONT}`; ctx.textAlign = 'left'; ctx.fillStyle = '#cfe0ff'; ctx.fillText('FORÇA DA MARÉ', 110, 1150);
+  ctx.textAlign = 'right'; ctx.font = `900 56px ${FONT}`; ctx.fillStyle = pct < 60 ? '#ff8a6b' : '#7be0ff'; ctx.fillText(pct + '%', 970, 1156);
+  pill(110, 1176, 860, 34, 'rgba(255,255,255,0.14)'); const fw = 860 * pct / 100; pill(110, 1176, Math.max(34, fw), 34, pct < 60 ? '#ff8a6b' : '#4fd1ff'); ctx.restore();
+}
+const RID = (x, k, s) => 0.55 * noise1(x * 0.0045 + s) + 0.3 * noise1(x * 0.011 + s * 2) + 0.15 * noise1(x * 0.027 + s * 3);
+function sceneC(t) {
+  const tc = Math.max(0, t - 9.0), dark = ease(clamp((t - 10.2) / 0.9)), lit = 1 - dark;
+  const sky0 = lerpC([4, 8, 22], [9, 20, 56], lit), sky1 = lerpC([10, 18, 44], [44, 84, 150], lit);
+  const g = ctx.createLinearGradient(0, 0, 0, 1260); g.addColorStop(0, rgb(sky0)); g.addColorStop(1, rgb(sky1)); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  const pan = 34 * tc;
+  for (const s of STARS) { const x = wrap(s.x - pan * 0.05 * s.d, 1400) - 160, y = s.y * 0.58, a = (0.3 + 0.7 * Math.sin(t * s.sp + s.p) ** 2) * (0.35 + 0.9 * dark); ctx.fillStyle = `rgba(235,242,255,${Math.min(1, a)})`; ctx.beginPath(); ctx.arc(x, y, s.s * (0.75 + 0.5 * dark), 0, TAU); ctx.fill(); }
+  // Milky Way appears once the Moon is gone
+  if (dark > 0.01) { ctx.save(); ctx.globalCompositeOperation = 'screen'; ctx.translate(540, 500); ctx.rotate(-0.55); const R = rng(9);
+    for (let i = 0; i < 60; i++) softDot(ctx, (R() - 0.5) * 1800, (R() - 0.5) * 160, 120 + R() * 140, i % 3 ? '#7aa7ff' : '#c9a6ff', 0.045 * dark); ctx.restore(); }
+  // the Moon (flat), glow, vanishes with a pop
+  const mx = 770, my = 560;
+  if (t < 10.2) { ctx.save(); ctx.globalCompositeOperation = 'screen'; softDot(ctx, mx, my, 420, '#bcd4ff', 0.5); ctx.restore(); ctx.fillStyle = '#eef3ff'; ctx.beginPath(); ctx.arc(mx, my, 84, 0, TAU); ctx.fill(); ctx.fillStyle = 'rgba(150,165,200,0.22)'; for (const [dx, dy, r] of [[-30, 10, 16], [26, 30, 11], [34, -26, 8], [-6, -38, 9], [0, 4, 6]]) { ctx.beginPath(); ctx.arc(mx + dx, my + dy, r, 0, TAU); ctx.fill(); } }
+  popFx(mx, my, t - 10.2, 0.45);
+  // hills + pines (parallax) and the lake
+  const layers = [{ base: 1020, amp: 220, col0: [27, 47, 102], col1: [4, 7, 20], sp: 0.25, s: 1, trees: 0 }, { base: 1110, amp: 150, col0: [20, 36, 80], col1: [3, 5, 16], sp: 0.55, s: 4, trees: 1 }, { base: 1190, amp: 90, col0: [14, 26, 62], col1: [2, 4, 12], sp: 1.0, s: 8, trees: 1 }];
+  for (const L of layers) {
+    const off = pan * L.sp, col = rgb(lerpC(L.col0, L.col1, dark)); ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(-10, H);
+    for (let x = -10; x <= W + 10; x += 12) ctx.lineTo(x, L.base - L.amp * RID(x + off, 0, L.s)); ctx.lineTo(W + 10, H); ctx.closePath(); ctx.fill();
+    if (L.trees) { const R = rng(40 + L.s); ctx.fillStyle = rgb(lerpC([6, 12, 34], [1, 2, 8], dark)); for (let x0 = -80; x0 < W + 200; x0 += 46 + R() * 30) { const x = x0 - (off % 76), y = L.base - L.amp * RID(x + off, 0, L.s) + 6, h = (50 + R() * 60) * (L.sp > 0.8 ? 1.4 : 1); for (let k = 0; k < 3; k++) { ctx.beginPath(); ctx.moveTo(x, y - h + k * h * 0.28); ctx.lineTo(x - h * (0.2 + k * 0.1), y - h * 0.55 + k * h * 0.3); ctx.lineTo(x + h * (0.2 + k * 0.1), y - h * 0.55 + k * h * 0.3); ctx.closePath(); ctx.fill(); } } }
+  }
+  const lk = ctx.createLinearGradient(0, 1250, 0, H); lk.addColorStop(0, rgb(lerpC([2, 6, 16], [20, 48, 100], lit))); lk.addColorStop(1, rgb(lerpC([1, 3, 8], [8, 20, 52], lit))); ctx.fillStyle = lk; ctx.fillRect(0, 1250, W, H - 1250);
+  if (lit > 0.02) { const R = rng(12); for (let i = 0; i < 34; i++) { const y = 1262 + i * 17, w = (40 + i * 5) * (0.6 + 0.8 * R()), x = mx + 18 * Math.sin(t * 2 + i) + (R() - 0.5) * 22; ctx.fillStyle = `rgba(215,230,255,${(0.7 - i * 0.018) * lit})`; ctx.fillRect(x - w / 2, y, w, 5); } }
+  // vignette to keep the focus up
+  const v = ctx.createRadialGradient(540, 900, 520, 540, 960, 1300); v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,0,0.35)'); ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
+  // moonlight meter
+  const gu = clamp((tc - 0.4) / 0.5), lv = lit; ctx.save(); ctx.globalAlpha = gu; ctx.textAlign = 'left'; ctx.font = `900 38px ${FONT}`; ctx.fillStyle = '#cfe0ff'; ctx.fillText(dark > 0.6 ? 'SÓ LUZ DAS ESTRELAS' : 'LUZ DO LUAR', 110, 1150);
+  pill(110, 1176, 860, 34, 'rgba(255,255,255,0.14)'); pill(110, 1176, Math.max(34, 860 * (0.04 + 0.96 * lv)), 34, lv > 0.4 ? '#cfe0ff' : '#ff8a6b'); ctx.restore();
+}
+function tiltAt(t) { const tau = t - 15.5; if (tau <= 0) return 23.5; const k = sstep(0, 1.4, tau); return clamp(23.5 + k * (28 * Math.sin(1.25 * tau) + 18 * Math.sin(2.1 * tau + 1.2) + 9 * Math.sin(3.7 * tau)) * (0.7 + 0.1 * tau), 2, 86); }
+function sceneD(t) {
+  const td = Math.max(0, t - 14.0); space(t, 9 * td, 5 * td, 1);
+  ctx.save(); const z = 1 + 0.03 * Math.min(1, td / 7); ctx.translate(540, 780); ctx.scale(z, z); ctx.translate(-540, -780);
+  const cx = 540, cy = 780, R = 215, tilt = tiltAt(t), tr = -tilt * Math.PI / 180, mAng = td * 0.55 + 0.5, popAge = t - 15.5;
+  const mx = cx + 420 * Math.cos(mAng), my = cy + 120 * Math.sin(mAng) - 20, behind = Math.sin(mAng) < 0;
+  ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.lineWidth = 3; ctx.setLineDash([10, 14]); ctx.beginPath(); ctx.ellipse(cx, cy - 20, 420, 120, 0, 0, TAU); ctx.stroke(); ctx.setLineDash([]);
+  const moon = () => { if (popAge < 0) drawBody(mx, my, 46 + 14 * Math.sin(mAng), 128, MOON, { spin: td * 0.3, L: [0.85, 0.1, 0.5], amb: 0.12 }, { k: 2.4, col: '#cfe0ff', a: 0.25 }); else popFx(mx, my, popAge, 0.55); };
+  if (behind) moon();
+  drawBody(cx, cy, R, 380, EARTH, { spin: td * 1.1, tilt: tr, L: [-0.5, 0.35, 0.8], amb: 0.14, cloud: { tex: CLOUD, off: td * 0.4 }, rim: [60, 130, 255] }, { k: 1.7, col: '#3a8bff', a: 0.3 });
+  if (!behind) moon();
+  // axis line and angle arc
+  const ax = -Math.sin(tr), ay = -Math.cos(tr), col = tilt > 50 ? '#ff6b6b' : '#ffd23f';
+  ctx.save(); ctx.strokeStyle = col; ctx.lineCap = 'round'; ctx.lineWidth = 8; ctx.beginPath(); ctx.moveTo(cx - ax * (R + 80), cy - ay * (R + 80)); ctx.lineTo(cx + ax * (R + 80), cy + ay * (R + 80)); ctx.stroke();
+  ctx.fillStyle = col; for (const sgn of [1, -1]) { ctx.beginPath(); ctx.arc(cx + sgn * ax * (R + 80), cy + sgn * ay * (R + 80), 13, 0, TAU); ctx.fill(); }
+  ctx.setLineDash([10, 12]); ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx, cy - R - 110); ctx.stroke(); ctx.setLineDash([]);
+  ctx.strokeStyle = col; ctx.lineWidth = 6; ctx.beginPath(); ctx.arc(cx, cy, R + 60, -Math.PI / 2, -Math.PI / 2 + (-tr), tr > 0); ctx.stroke(); ctx.restore();
+  ctx.restore();
+  const hu = clamp((td - 0.4) / 0.5); ctx.save(); ctx.globalAlpha = hu; ctx.textAlign = 'center'; ctx.font = `900 44px ${FONT}`; ctx.fillStyle = '#cfe0ff'; ctx.fillText('INCLINAÇÃO DO EIXO', 540, 1130);
+  ctx.font = `900 96px ${FONT}`; ctx.fillStyle = tilt > 50 ? '#ff6b6b' : '#ffd23f'; ctx.fillText(tilt.toFixed(1).replace('.', ',') + '°', 540, 1230); ctx.restore();
+}
+function sceneE(t) {
+  const te = Math.max(0, t - 21.0); space(t, 8 * te, 4 * te, 1);
+  const cx = 540, cy = 720, R = 200;
+  ctx.save(); const z = 1 + 0.03 * Math.min(1, te / 4); ctx.translate(540, 760); ctx.scale(z, z); ctx.translate(-540, -760);
+  drawBody(cx, cy, R, 360, EARTH, { spin: te * 1.0 + 1, tilt: -23.5 * Math.PI / 180, L: [-0.5, 0.35, 0.8], amb: 0.14, cloud: { tex: CLOUD, off: te * 0.4 }, rim: [60, 130, 255] }, { k: 1.7, col: '#3a8bff', a: 0.3 });
+  const u = clamp((te - 0.35) / 1.0), e = easeOut(u), mAng = 0.2 + te * 0.12, tx = cx + 390 * Math.cos(mAng), ty = cy - 60 + 90 * Math.sin(mAng);
+  const px = lerp(1500, tx, e), py = lerp(1300, ty, e); drawBody(px, py, 56, 128, MOON, { spin: te * 0.3, L: [-0.5, 0.35, 0.8], amb: 0.12 }, { k: 2.4, col: '#cfe0ff', a: 0.3 });
+  if (u > 0 && u < 1) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 6; ctx.lineCap = 'round'; for (let i = 0; i < 4; i++) { ctx.beginPath(); ctx.moveTo(px + 70 + i * 40, py + 50 + i * 26); ctx.lineTo(px + 190 + i * 60, py + 120 + i * 40); ctx.stroke(); } ctx.restore(); }
+  ctx.restore();
+  // checklist
+  const items = ['MARÉS EQUILIBRADAS', 'NOITES COM LUAR', 'CLIMA ESTÁVEL'];
+  items.forEach((s, i) => { const u2 = clamp((t - (22.4 + i * 0.6)) / 0.4); if (u2 <= 0) return; const y = 1010 + i * 92, b = backOut(u2);
+    ctx.save(); ctx.globalAlpha = Math.min(1, u2 * 3); ctx.translate(540, y); ctx.scale(b, b); pill(-330, -38, 660, 76, 'rgba(10,20,50,0.72)');
+    ctx.fillStyle = '#35d07f'; ctx.beginPath(); ctx.arc(-278, 0, 26, 0, TAU); ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 7; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.beginPath(); ctx.moveTo(-290, 2); ctx.lineTo(-280, 12); ctx.lineTo(-264, -10); ctx.stroke();
+    ctx.fillStyle = '#fff'; ctx.font = `900 38px ${FONT}`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(s, -230, 3); ctx.restore(); });
+}
+function sceneF(t) {
+  const tf = Math.max(0, t - 25.0); space(t, 6 * tf, 3 * tf, 1, [14, 6, 18], [40, 12, 22]);
+  const dim = tf > 1.4 ? ease(clamp((tf - 1.4) / 1.6)) * 0.85 : 0, flick = tf > 1.2 ? 0.07 * Math.sin(tf * 40) * Math.exp(-(tf - 1.2) * 0.6) : 0;
+  const z = 1 + 0.05 * tf / 3.6; ctx.save(); ctx.translate(540, 700); ctx.scale(z, z); ctx.translate(-540, -700);
+  sunGlyph(540, 700, 210, t, '#ffd23f', clamp(dim + flick)); ctx.restore();
+  ctx.save(); ctx.globalAlpha = clamp(tf / 0.5); ctx.textAlign = 'center'; ctx.font = `900 40px ${FONT}`; ctx.fillStyle = '#ffd23f'; ctx.fillText('PRÓXIMO EPISÓDIO', 540, 1060); ctx.restore();
+}
+const SCENES = [[0, sceneA], [3.6, sceneB], [9.0, sceneC], [14.0, sceneD], [21.0, sceneE], [25.0, sceneF]];
+const TRANS = [{ b: 3.6, k: 'iris', x: 540, y: 860 }, { b: 9.0, k: 'push' }, { b: 14.0, k: 'iris', x: 540, y: 900 }, { b: 21.0, k: 'whip' }, { b: 25.0, k: 'iris', x: 540, y: 780 }];
+function scene(t) {
+  const hw = 0.32; let i = 0; while (i < SCENES.length - 1 && t >= SCENES[i + 1][0]) i++;
+  for (let j = 0; j < TRANS.length; j++) {
+    const T = TRANS[j]; if (t < T.b - hw || t > T.b + hw) continue;
+    const u = ease((t - (T.b - hw)) / (2 * hw)), cur = SCENES[j][1], nxt = SCENES[j + 1][1];
+    if (T.k === 'iris') { cur(t); ctx.save(); ctx.beginPath(); ctx.arc(T.x, T.y, u * 1900, 0, TAU); ctx.clip(); nxt(t); ctx.restore(); ctx.save(); ctx.strokeStyle = `rgba(255,255,255,${0.9 * (1 - u)})`; ctx.lineWidth = 12 * (1 - u) + 2; ctx.beginPath(); ctx.arc(T.x, T.y, u * 1900, 0, TAU); ctx.stroke(); ctx.restore(); }
+    else if (T.k === 'push') { ctx.save(); ctx.translate(0, -u * 640); cur(t); ctx.restore(); ctx.save(); ctx.translate(0, (1 - u) * H); ctx.shadowColor = 'rgba(0,0,0,0.5)'; ctx.shadowBlur = 40; ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, 4); ctx.shadowBlur = 0; nxt(t); ctx.restore(); }
+    else { for (let s = 0; s < 3; s++) { ctx.save(); ctx.globalAlpha = s ? 0.35 : 1; ctx.translate(-u * 1100 - s * 34 * u, 0); cur(t); ctx.restore(); } for (let s = 0; s < 3; s++) { ctx.save(); ctx.globalAlpha = s ? 0.35 : 1; ctx.translate((1 - u) * 1100 + s * 34 * (1 - u), 0); nxt(t); ctx.restore(); } }
+    return;
+  }
+  SCENES[i][1](t);
+}
+
+// ---------- text layers ----------
+const CAPS = [
+  { t0: 0.25, t1: 3.0, lines: [['E', 'SE', 'A', 'LUA'], ['SUMISSE', 'DE', 'REPENTE?']], hl: ['SUMISSE', 'REPENTE?'] },
+  { t0: 3.9, t1: 6.5, lines: [['SEM', 'LUA,', 'AS', 'MARÉS'], ['FICAM', '~70%', 'MENORES']], hl: ['~70%'] },
+  { t0: 6.7, t1: 8.7, lines: [['SÓ', 'SOBRA'], ['A', 'FORÇA', 'DO', 'SOL']], hl: ['SOL'] },
+  { t0: 9.4, t1: 11.8, lines: [['AS', 'NOITES', 'FICAM'], ['MUITO', 'MAIS', 'ESCURAS']], hl: ['ESCURAS'] },
+  { t0: 12.0, t1: 13.8, lines: [['SÓ', 'AS', 'ESTRELAS'], ['ILUMINAM', 'O', 'CHÃO']], hl: ['ESTRELAS'] },
+  { t0: 14.3, t1: 17.7, lines: [['O', 'EIXO', 'DA', 'TERRA'], ['PODERIA', 'OSCILAR']], hl: ['OSCILAR'] },
+  { t0: 17.9, t1: 20.8, lines: [['E', 'O', 'CLIMA', 'SERIA'], ['UMA', 'MONTANHA-RUSSA']], hl: ['MONTANHA-RUSSA'] },
+  { t0: 21.5, t1: 24.6, y: 1440, lines: [['A', 'LUA', 'NÃO', 'É', 'ENFEITE:'], ['ELA', 'ESTABILIZA', 'A', 'TERRA']], hl: ['ESTABILIZA'] },
+  { t0: 25.2, t1: 28.4, y: 1300, lines: [['EP.', '2:', 'E', 'SE', 'O'], ['SOL', 'APAGASSE?']], hl: ['SOL', 'APAGASSE?'] },
+];
+function captions(t) {
+  ctx.save(); ctx.font = `900 80px ${FONT}`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+  for (const c of CAPS) {
+    if (t < c.t0 || t > c.t1 + 0.25) continue;
+    const out = 1 - sstep(c.t1, c.t1 + 0.25, t), nL = c.lines.length; let wi = 0;
+    c.lines.forEach((ln, li) => {
+      let ws = ln.map((w) => ctx.measureText(w).width); const gap = 24; let tot = ws.reduce((a, b) => a + b, 0) + gap * (ln.length - 1); const fit = Math.min(1, 930 / tot); tot *= fit; ws = ws.map((w) => w * fit);
+      let x = 540 - tot / 2; const y = (c.y || 1385) + (li - (nL - 1) / 2) * 104;
+      ln.forEach((w, i) => { const u = clamp((t - (c.t0 + wi * 0.2)) / 0.28); wi++;
+        if (u > 0) { const sc = 0.6 + 0.4 * backOut(u), cxx = x + ws[i] / 2; ctx.save(); ctx.globalAlpha = Math.min(1, u * 3) * out; ctx.translate(cxx, y + 24 * (1 - easeOut(u))); ctx.scale(sc * fit, sc * fit);
+          ctx.lineWidth = 17; ctx.strokeStyle = 'rgba(8,10,26,0.95)'; ctx.strokeText(w, -ws[i] / fit / 2, 0); ctx.fillStyle = c.hl.includes(w) ? '#ffd23f' : '#fff'; ctx.fillText(w, -ws[i] / fit / 2, 0); ctx.restore(); }
+        x += ws[i] + gap; });
+    });
+  }
+  ctx.restore();
+}
+function badge(t) { const a = easeOut(clamp(t / 0.6)); ctx.save(); ctx.globalAlpha = a; const x = 60, y = 250 - 20 * (1 - a); pill(x, y, 330, 74, 'rgba(15,12,30,0.62)');
+  ctx.fillStyle = '#ffd23f'; ctx.beginPath(); ctx.arc(x + 37, y + 37, 22, 0, TAU); ctx.fill(); ctx.fillStyle = '#2a1a08'; ctx.font = `900 30px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('?', x + 37, y + 39);
+  ctx.fillStyle = '#fff'; ctx.textAlign = 'left'; ctx.fillText('E SE…  EP. 1', x + 76, y + 38); ctx.restore(); }
+const CHAPS = [[3.9, 8.8, '1', 'MARÉS'], [9.4, 13.8, '2', 'NOITES ESCURAS'], [14.3, 20.8, '3', 'O EIXO DA TERRA']];
+function chapter(t) { for (const [a, b, n, s] of CHAPS) { if (t < a || t > b + 0.25) continue; const u = backOut(clamp((t - a) / 0.4)), out = 1 - sstep(b, b + 0.25, t);
+  ctx.save(); ctx.globalAlpha = Math.min(1, u * 3) * out; ctx.translate(540, 370); ctx.scale(u, u); ctx.font = `900 44px ${FONT}`; const w = ctx.measureText(s).width + 150; pill(-w / 2, -48, w, 96, 'rgba(10,20,50,0.78)');
+  ctx.fillStyle = '#4fd1ff'; ctx.beginPath(); ctx.arc(-w / 2 + 48, 0, 34, 0, TAU); ctx.fill(); ctx.fillStyle = '#04122a'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(n, -w / 2 + 48, 3);
+  ctx.fillStyle = '#fff'; ctx.textAlign = 'left'; ctx.fillText(s, -w / 2 + 100, 3); ctx.restore(); } }
+function disclaimer(t) { if (t < 17.9 || t > 20.9) return; const a = easeOut(clamp((t - 17.9) / 0.4)) * (1 - sstep(20.6, 20.9, t)); ctx.save(); ctx.globalAlpha = a; ctx.textAlign = 'center'; ctx.font = `700 34px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.fillText('(ao longo de milhões de anos)', 540, 1290); ctx.restore(); }
+function cta(t) { const u = easeOut(clamp((t - 26.2) / 0.5)); if (u <= 0) return; const pulse = 1 + 0.04 * Math.sin(t * 6), w = 560, h = 88;
+  ctx.save(); ctx.globalAlpha = u * (1 - sstep(28.2, 28.6, t)); ctx.translate(540, 1428 + 30 * (1 - u)); ctx.scale(pulse, pulse); pill(-w / 2, -h / 2, w, h, '#ff3b30');
+  ctx.fillStyle = '#fff'; ctx.font = `900 36px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('SEGUIR  @seucanal', 0, 3); ctx.restore(); }
+
+function draw(f) {
+  const t = f / FILM.fps, k = canvas.width / FILM.width;
+  ctx.setTransform(k, 0, 0, k, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; ctx.textBaseline = 'alphabetic';
+  scene(t);
+  ctx.setTransform(k, 0, 0, k, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  const gb = ctx.createLinearGradient(0, 1250, 0, 1560); gb.addColorStop(0, 'rgba(0,0,0,0)'); gb.addColorStop(1, 'rgba(0,0,0,0.45)'); ctx.fillStyle = gb; ctx.fillRect(0, 1250, W, 310);
+  badge(t); chapter(t); disclaimer(t); captions(t); cta(t);
+  const fade = (1 - sstep(0, 0.3, t)) + sstep(28.3, 28.65, t); if (fade > 0) { ctx.fillStyle = `rgba(0,0,0,${clamp(fade)})`; ctx.fillRect(0, 0, W, H); }
+}
+function resize() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+window.FILM = FILM; window.seek = (f) => draw(f);
+buildTextures();
+window.ready = Promise.resolve();
+resize(); window.addEventListener('resize', () => { resize(); draw(0); });
+if (!location.search.includes('render=1')) { let f = 0; const loop = () => { draw(f); f = (f + 1) % FILM.frames; requestAnimationFrame(loop); }; requestAnimationFrame(loop); } else draw(0);
+</script>
+</body>
+</html>
