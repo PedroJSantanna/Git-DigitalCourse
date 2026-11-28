@@ -1,0 +1,105 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>O Caso em Aberto - cena 1 audio</title></head>
+<body>
+<script src="timeline.js"></script>
+<script>
+window.FILM = FILM;
+const mtof = (n) => 440 * Math.pow(2, (n - 69) / 12);
+
+function noiseBuffer(ctx, seconds, seed = 1) {
+  const b = ctx.createBuffer(1, Math.ceil(seconds * ctx.sampleRate), ctx.sampleRate);
+  const d = b.getChannelData(0); let s = seed;
+  for (let i = 0; i < d.length; i++) { s = (s * 16807) % 2147483647; d[i] = (s / 2147483647) * 2 - 1; }
+  return b;
+}
+function env(ctx, g, t0, a, peak, dec) {
+  g.gain.setValueAtTime(0.0001, t0); g.gain.linearRampToValueAtTime(peak, t0 + a);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + a + dec);
+}
+function rain(ctx, out, T) {
+  for (const [type, f, q, v, seed] of [['highpass', 1800, 0.5, 0.20, 3], ['lowpass', 500, 0.7, 0.28, 5], ['bandpass', 4200, 0.8, 0.10, 9]]) {
+    const src = ctx.createBufferSource(); src.buffer = noiseBuffer(ctx, T, seed);
+    const fl = ctx.createBiquadFilter(); fl.type = type; fl.frequency.value = f; fl.Q.value = q;
+    const g = ctx.createGain(); g.gain.setValueAtTime(0, 0); g.gain.linearRampToValueAtTime(v, 0.3);
+    g.gain.setValueAtTime(v, T - 1); g.gain.linearRampToValueAtTime(v * 0.4, T);
+    src.connect(fl); fl.connect(g); g.connect(out); src.start(0);
+  }
+}
+function pad(ctx, out, notes, t0, t1) {
+  for (const n of notes) {
+    const g = ctx.createGain(); g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(0.035, t0 + 0.6);
+    g.gain.setValueAtTime(0.035, t1 - 0.3); g.gain.linearRampToValueAtTime(0, t1);
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 900; lp.Q.value = 0.6;
+    lp.connect(g); g.connect(out);
+    for (const det of [-8, 8]) { const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = mtof(n); o.detune.value = det; o.connect(lp); o.start(t0); o.stop(t1); }
+  }
+}
+function bass(ctx, out, n, t0, t1) {
+  const o = ctx.createOscillator(); o.type = 'triangle'; o.frequency.value = mtof(n);
+  const g = ctx.createGain(); g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(0.16, t0 + 0.2);
+  g.gain.setValueAtTime(0.16, t1 - 0.2); g.gain.linearRampToValueAtTime(0, t1);
+  o.connect(g); g.connect(out); o.start(t0); o.stop(t1);
+}
+function bell(ctx, out, n, t) {
+  const car = ctx.createOscillator(), mod = ctx.createOscillator(), mg = ctx.createGain(), g = ctx.createGain();
+  car.frequency.value = mtof(n); mod.frequency.value = mtof(n) * 3.5; mg.gain.setValueAtTime(mtof(n) * 2, t);
+  mg.gain.exponentialRampToValueAtTime(1, t + 1.5);
+  mod.connect(mg); mg.connect(car.frequency); car.connect(g); g.connect(out);
+  env(ctx, g, t, 0.005, 0.12, 1.8); car.start(t); mod.start(t); car.stop(t + 2); mod.stop(t + 2);
+}
+function thunder(ctx, out, t) {
+  const src = ctx.createBufferSource(); src.buffer = noiseBuffer(ctx, 3.5, 21);
+  const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.setValueAtTime(900, t); lp.frequency.exponentialRampToValueAtTime(120, t + 2.5);
+  const g = ctx.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.9, t + 0.05);
+  g.gain.exponentialRampToValueAtTime(0.35, t + 0.5); g.gain.exponentialRampToValueAtTime(0.001, t + 3.2);
+  src.connect(lp); lp.connect(g); g.connect(out); src.start(t);
+}
+function sweep(ctx, out, t, dur, f0, f1, peak, seed, q = 1.2) {
+  const src = ctx.createBufferSource(); src.buffer = noiseBuffer(ctx, dur, seed);
+  const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = q;
+  bp.frequency.setValueAtTime(f0, t); bp.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  const g = ctx.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(peak, t + dur * 0.5);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  src.connect(bp); bp.connect(g); g.connect(out); src.start(t);
+}
+function hit(ctx, out, t) {
+  const o = ctx.createOscillator(); o.frequency.setValueAtTime(110, t); o.frequency.exponentialRampToValueAtTime(40, t + 0.6);
+  const g = ctx.createGain(); env(ctx, g, t, 0.004, 0.7, 0.9); o.connect(g); g.connect(out); o.start(t); o.stop(t + 1);
+  sweep(ctx, out, t, 0.08, 3000, 1500, 0.25, 33, 0.8);
+}
+function shimmer(ctx, out, t) {
+  for (const n of [93, 98, 100, 105]) {
+    const o = ctx.createOscillator(); o.frequency.value = mtof(n);
+    const trem = ctx.createOscillator(), tg = ctx.createGain(); trem.frequency.value = 14; tg.gain.value = 0.5;
+    const g = ctx.createGain(); env(ctx, g, t, 0.05, 0.025, 0.9);
+    const am = ctx.createGain(); am.gain.value = 0.5; trem.connect(tg); tg.connect(am.gain);
+    o.connect(am); am.connect(g); g.connect(out); o.start(t); trem.start(t); o.stop(t + 1.2); trem.stop(t + 1.2);
+  }
+}
+
+window.renderAudio = async (sampleRate, seconds) => {
+  const T = seconds;
+  const ctx = new OfflineAudioContext(2, Math.ceil(sampleRate * T), sampleRate);
+  const master = ctx.createGain(); master.connect(ctx.destination);
+  master.gain.setValueAtTime(0, 0); master.gain.linearRampToValueAtTime(0.9, 0.3);
+  master.gain.setValueAtTime(0.9, T - 1); master.gain.linearRampToValueAtTime(0, T);
+  const music = ctx.createGain(); music.gain.value = 0.6; music.connect(master);
+  rain(ctx, master, T);
+  // noir progression: Am  -> Fmaj7 (shot 2) -> E (the money)
+  pad(ctx, music, [57, 60, 64], 0, 3.2); bass(ctx, music, 45, 0, 3.2);
+  pad(ctx, music, [53, 57, 60, 64], 3.0, 4.9); bass(ctx, music, 41, 3.0, 4.9);
+  pad(ctx, music, [52, 56, 59, 62], 4.7, T); bass(ctx, music, 40, 4.7, T);
+  for (const c of CUES) {
+    if (c.kind === 'thunder') thunder(ctx, master, c.t);
+    if (c.kind === 'car') sweep(ctx, master, c.t, 1.4, 250, 900, 0.18, 41, 0.7);
+    if (c.kind === 'bell') bell(ctx, music, c.n, c.t);
+    if (c.kind === 'whoosh') sweep(ctx, master, c.t, 1.7, 2500, 300, 0.3, 55);
+    if (c.kind === 'shimmer') shimmer(ctx, master, c.t);
+    if (c.kind === 'hit') hit(ctx, master, c.t);
+  }
+  return ctx.startRendering();
+};
+</script>
+</body>
+</html>

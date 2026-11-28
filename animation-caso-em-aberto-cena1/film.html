@@ -1,0 +1,133 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>O Caso em Aberto - cena 1</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script src="timeline.js"></script>
+<script src="shots/lib.js"></script>
+<script src="shots/01_window.js"></script>
+<script src="shots/02_room.js"></script>
+<script>
+window.FILM = FILM;
+const FONT = '"DejaVu Sans", Arial, sans-serif';
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+// film grain: 3 seeded tiles, cycled every 2 frames (stays subtle, does not boil)
+const GRAIN = [1, 2, 3].map((s) => {
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const g = c.getContext('2d'), im = g.createImageData(256, 256), R = rng(100 + s);
+  for (let i = 0; i < im.data.length; i += 4) { const v = R() * 255; im.data[i] = im.data[i + 1] = im.data[i + 2] = v; im.data[i + 3] = 22; }
+  g.putImageData(im, 0, 0); return c;
+});
+
+function camera(t) {
+  const p = easeInOut(clamp((t - PULL.start) / (PULL.end - PULL.start)));
+  const push = easeInOut(clamp((t - PULL.end) / (FILM.frames / FILM.fps - PULL.end)));
+  const zoom = lerp(1.45, 1.0, p) + 0.05 * push + 0.008 * Math.sin(t * 0.9);
+  const cx = lerp(560, 540, p) + 8 * Math.sin(t * 0.6);
+  const cy = lerp(470, 950, p) + 60 * push + 6 * Math.sin(t * 0.8);
+  return { zoom, cx, cy };
+}
+
+function drawLabel(t) {
+  // fixed band inside the top safe area; a slow sheen sweeps across
+  ctx.fillStyle = 'rgba(0,0,0,0.82)'; ctx.fillRect(0, 228, 1080, 76);
+  ctx.fillStyle = '#c0392b'; ctx.fillRect(0, 228, 10, 76);
+  ctx.font = `bold 40px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#f0f0f0'; ctx.fillText('FICÇÃO · O CASO EM ABERTO', 540, 268);
+  const sx = ((t * 260) % 1700) - 300;
+  const g = ctx.createLinearGradient(sx - 120, 0, sx + 120, 0);
+  g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(0.5, 'rgba(255,255,255,0.10)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, 228, 1080, 76);
+}
+
+function drawCaptions(t) {
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = `bold 64px ${FONT}`;
+  for (const c of CAPTIONS) {
+    const u = clamp((t - c.t) / 0.45);
+    if (u <= 0) continue;
+    const e = easeOutBack(u);
+    const y = c.y + 40 * (1 - e) + 2 * Math.sin(t * 1.5 + c.y);
+    ctx.save(); ctx.globalAlpha = clamp(u * 2);
+    ctx.lineJoin = 'round'; ctx.lineWidth = 12; ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+    if (c.accent) {
+      const [a, b] = c.text.split(c.accent);
+      const wa = ctx.measureText(a).width, wb = ctx.measureText(c.accent).width, wc = ctx.measureText(b).width;
+      let x = 540 - (wa + wb + wc) / 2;
+      ctx.textAlign = 'left';
+      const pulse = 1 + 0.06 * Math.exp(-(t - c.t) * 3) * Math.sin((t - c.t) * 14);
+      for (const [s, col, sc] of [[a, '#ffffff', 1], [c.accent, '#ffc46b', pulse], [b, '#ffffff', 1]]) {
+        const w = ctx.measureText(s).width;
+        ctx.save(); ctx.translate(x + w / 2, y); ctx.scale(sc, sc);
+        ctx.strokeText(s, -w / 2, 0); ctx.fillStyle = col; ctx.fillText(s, -w / 2, 0); ctx.restore();
+        x += w;
+      }
+    } else {
+      ctx.strokeText(c.text, 540, y); ctx.fillStyle = '#ffffff'; ctx.fillText(c.text, 540, y);
+    }
+    ctx.restore();
+  }
+}
+
+function draw(f) {
+  const t = f / FILM.fps;
+  const k = canvas.width / FILM.width;
+  ctx.setTransform(k, 0, 0, k, 0, 0);
+  ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 1080, 1920);
+
+  const cam = camera(t);
+  ctx.save();
+  ctx.translate(540, 960); ctx.scale(cam.zoom, cam.zoom); ctx.translate(-cam.cx, -cam.cy);
+  drawWall(ctx, t);
+  drawWindow(ctx, t);
+  drawLamp(ctx, t);
+  drawTable(ctx, t);
+  drawCup(ctx, t);
+  drawSuitcase(ctx, t);
+  ctx.restore();
+
+  // room-wide lightning wash
+  const fl = flash(t);
+  if (fl > 0.01) { ctx.fillStyle = `rgba(170,195,255,${0.18 * fl})`; ctx.fillRect(0, 0, 1080, 1920); }
+  // vignette
+  const v = ctx.createRadialGradient(540, 900, 380, 540, 960, 1250);
+  v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,0,0.65)');
+  ctx.fillStyle = v; ctx.fillRect(0, 0, 1080, 1920);
+  // caption backing: soft dark band so white text reads on wood
+  const cb = ctx.createLinearGradient(0, 1180, 0, 1500);
+  cb.addColorStop(0, 'rgba(0,0,0,0)'); cb.addColorStop(0.35, 'rgba(0,0,0,0.35)'); cb.addColorStop(1, 'rgba(0,0,0,0.35)');
+  ctx.fillStyle = cb; ctx.fillRect(0, 1180, 1080, 740);
+  // grain
+  const tile = GRAIN[Math.floor(f / 2) % 3];
+  for (let y = 0; y < 1920; y += 256) for (let x = 0; x < 1080; x += 256) ctx.drawImage(tile, x, y);
+
+  drawLabel(t);
+  drawCaptions(t);
+}
+
+window.seek = (f) => { draw(f); };
+window.ready = document.fonts.load(`bold 64px ${FONT}`).then(() => {});
+
+function resize() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+resize();
+window.addEventListener('resize', () => { resize(); draw(0); });
+if (!location.search.includes('render=1')) {
+  let f = 0;
+  const loop = () => { draw(f); f = (f + 1) % FILM.frames; requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+} else {
+  window.ready.then(() => draw(0));
+}
+</script>
+</body>
+</html>
